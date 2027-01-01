@@ -3437,6 +3437,11 @@ rdp_rail_output_repaint(struct weston_output *output,
 	struct rdp_backend *b = to_rdp_backend(ec);
 	RdpPeerContext *peer_ctx = (RdpPeerContext *)b->rdp_peer->context;
 
+	struct rdp_output *retry_output = container_of(output, struct rdp_output, base);
+
+	if (peer_ctx->graphics_transport_failed || retry_output->graphics_retry_armed)
+		return;
+
 	/* GFXREDIR has one outstanding presentation per window, enforced by
 	 * rdp_rail_update_window_iter. Its global ID watermark is not a count
 	 * of outstanding frames (failed sends and out-of-order ACKs leave gaps).
@@ -3493,23 +3498,33 @@ rdp_rail_output_repaint(struct weston_output *output,
 		}
 		if (iter_data.updateFailed)
 			rdp_debug_error(b, "Graphics repaint incomplete for outputId:%u\n", iter_data.output_id);
+		if (iter_data.updateFailed) {
+			bool retry = false;
 #ifdef HAVE_FREERDP_GFXREDIR_H
-		if (b->use_gfxredir) {
-			struct rdp_output *rdp_output = container_of(output, struct rdp_output, base);
-
-			if (iter_data.updateFailed) {
-				if (rdp_output->graphics_retry_timer && rdp_output->graphics_retry_count < 3) {
-					unsigned int delay = 100u << rdp_output->graphics_retry_count;
-					rdp_output->graphics_retry_count++;
-					wl_event_source_timer_update(rdp_output->graphics_retry_timer, delay);
-				}
-			} else if (iter_data.isUpdatePending) {
-				rdp_output->graphics_retry_count = 0;
-				if (rdp_output->graphics_retry_timer)
-					wl_event_source_timer_update(rdp_output->graphics_retry_timer, 0);
-			}
-		}
+			retry = b->use_gfxredir && retry_output->graphics_retry_count < 3;
 #endif
+			if (retry && retry_output->graphics_retry_timer) {
+				unsigned int delay = 100u << retry_output->graphics_retry_count;
+				if (wl_event_source_timer_update(retry_output->graphics_retry_timer, delay) == 0) {
+					retry_output->graphics_retry_count++;
+					retry_output->graphics_retry_armed = true;
+				} else {
+					retry = false;
+				}
+			} else {
+				retry = false;
+			}
+			if (!retry) {
+				/* An incomplete RDPGFX frame cannot safely be replayed in place. */
+				peer_ctx->graphics_transport_failed = true;
+				rdp_debug_error(b, "Graphics transport recovery exhausted; disconnecting peer\n");
+				if (retry_output->graphics_retry_timer &&
+				    wl_event_source_timer_update(retry_output->graphics_retry_timer, 1) == 0)
+					retry_output->graphics_retry_armed = true;
+			}
+		} else if (iter_data.isUpdatePending) {
+			retry_output->graphics_retry_count = 0;
+		}
 		if (!iter_data.updateFailed && iter_data.isUpdatePending &&
 		    b->enable_display_power_by_screenupdate) {
 			/* By default, compositor won't update idle timer by screen activity,
