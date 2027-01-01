@@ -40,6 +40,7 @@
 #include <libweston/xwayland-api.h>
 #include "shared/helpers.h"
 #include "shared/string-helpers.h"
+#include "../compositor/wslgd-socket.h"
 
 static int
 weston_xserver_handle_event(int listen_fd, uint32_t mask, void *data)
@@ -141,6 +142,20 @@ bind_to_unix_socket(int display)
 			   strerror(errno));
 		close(fd);
 		return -1;
+	}
+
+	/* WSLg uses a private filesystem socket and an explicit extra UID.
+	 * Apply the same restricted ACL as wayland-0 before accepting clients.
+	 * Do not relax the process umask or enable abstract socket access. */
+	const char *runtime = getenv("XDG_RUNTIME_DIR");
+	if (getenv("WSLGD_NOTIFY_SOCKET") &&
+	    getenv("WESTON_DISABLE_ABSTRACT_FD") &&
+	    runtime && !strcmp(runtime, "/mnt/wslg/runtime-dir")) {
+		int ret = wslgd_grant_wayland(addr.sun_path,
+					     getenv("WSLG_WAYLAND_UID"));
+		if (ret < 0)
+			weston_log("WSLG_WAYLAND_UID: X11 socket grant failed: %s\n",
+				   strerror(-ret));
 	}
 
 	if (listen(fd, 1) < 0) {
