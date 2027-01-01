@@ -2938,8 +2938,12 @@ rdp_rail_update_window(struct weston_surface *surface,
 					rdp_debug_verbose(b, "StartFrame(frameId:0x%x, windowId:0x%x)\n",
 							  startFrame.frameId,
 							  window_id);
-					gfx_ctx->StartFrame(gfx_ctx,
-							    &startFrame);
+					if (gfx_ctx->StartFrame(gfx_ctx, &startFrame) != CHANNEL_RC_OK) {
+						rdp_debug_error(b, "StartFrame failed for windowId:0x%x\n", window_id);
+						free(data);
+						free(alpha);
+						return -1;
+					}
 					iter_data->startedFrameId = startFrame.frameId;
 					iter_data->needEndFrame = TRUE;
 					iter_data->isUpdatePending = TRUE;
@@ -2963,8 +2967,12 @@ rdp_rail_update_window(struct weston_surface *surface,
 				rdp_debug_verbose(b, "SurfaceCommand(frameId:0x%x, windowId:0x%x) for alpha\n",
 						  iter_data->startedFrameId,
 						  window_id);
-				gfx_ctx->SurfaceCommand(gfx_ctx,
-							&surfaceCommand);
+				if (gfx_ctx->SurfaceCommand(gfx_ctx, &surfaceCommand) != CHANNEL_RC_OK) {
+					rdp_debug_error(b, "Alpha SurfaceCommand failed for windowId:0x%x\n", window_id);
+					free(data);
+					free(alpha);
+					return -1;
+				}
 
 				/* send bitmap data */
 				surfaceCommand.codecId = RDPGFX_CODECID_UNCOMPRESSED;
@@ -2973,7 +2981,12 @@ rdp_rail_update_window(struct weston_surface *surface,
 				rdp_debug_verbose(b, "SurfaceCommand(frameId:0x%x, windowId:0x%x) for bitmap\n",
 						  iter_data->startedFrameId,
 						  window_id);
-				gfx_ctx->SurfaceCommand(gfx_ctx, &surfaceCommand);
+				if (gfx_ctx->SurfaceCommand(gfx_ctx, &surfaceCommand) != CHANNEL_RC_OK) {
+					rdp_debug_error(b, "Bitmap SurfaceCommand failed for windowId:0x%x\n", window_id);
+					free(data);
+					free(alpha);
+					return -1;
+				}
 
 				free(data);
 				free(alpha);
@@ -3247,7 +3260,8 @@ rdp_rail_output_repaint(struct weston_output *output,
 
 			endFrame.frameId = iter_data.startedFrameId;
 			rdp_debug_verbose(b, "EndFrame(frameId:0x%x)\n", endFrame.frameId);
-			gfx_ctx->EndFrame(gfx_ctx, &endFrame);
+			if (gfx_ctx->EndFrame(gfx_ctx, &endFrame) != CHANNEL_RC_OK)
+				rdp_debug_error(b, "EndFrame failed for frameId:0x%x\n", endFrame.frameId);
 		}
 		if (iter_data.isUpdatePending &&
 		    b->enable_display_power_by_screenupdate) {
