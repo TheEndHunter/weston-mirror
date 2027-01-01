@@ -7,6 +7,7 @@
 ZUC_TEST(rdp_teardown, activation_error_cleanup)
 {
 	struct weston_compositor compositor = { 0 };
+	struct rdp_output output = { .graphics_retry_armed = true };
 	struct weston_rdprail_shell_api shell_api = { 0 };
 	struct rdp_backend backend = { 0 };
 	RdpPeerContext context = { 0 };
@@ -14,6 +15,7 @@ ZUC_TEST(rdp_teardown, activation_error_cleanup)
 	freerdp_peer peer = { 0 };
 
 	compositor.state = WESTON_COMPOSITOR_SLEEPING;
+	wl_list_init(&backend.output_list);
 	backend.compositor = &compositor;
 	backend.compositor_tid = rdp_get_tid();
 	backend.rdprail_shell_api = &shell_api;
@@ -33,8 +35,11 @@ ZUC_TEST(rdp_teardown, activation_error_cleanup)
 	ZUC_ASSERT_TRUE(rdp_rail_peer_init(&peer, &context));
 
 	ZUC_ASSERT_FALSE(xf_peer_activate(&peer));
+	wl_list_insert(&backend.output_list, &output.link);
 	rdp_peer_context_free(&peer, &context);
 	ZUC_ASSERT_FALSE(backend.rdp_peer);
+	ZUC_ASSERT_FALSE(output.graphics_retry_armed);
+	wl_list_remove(&output.link);
 	freerdp_settings_free(settings);
 }
 
