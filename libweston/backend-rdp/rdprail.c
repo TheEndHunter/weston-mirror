@@ -3493,6 +3493,23 @@ rdp_rail_output_repaint(struct weston_output *output,
 		}
 		if (iter_data.updateFailed)
 			rdp_debug_error(b, "Graphics repaint incomplete for outputId:%u\n", iter_data.output_id);
+#ifdef HAVE_FREERDP_GFXREDIR_H
+		if (b->use_gfxredir) {
+			struct rdp_output *rdp_output = container_of(output, struct rdp_output, base);
+
+			if (iter_data.updateFailed) {
+				if (rdp_output->graphics_retry_timer && rdp_output->graphics_retry_count < 3) {
+					unsigned int delay = 100u << rdp_output->graphics_retry_count;
+					rdp_output->graphics_retry_count++;
+					wl_event_source_timer_update(rdp_output->graphics_retry_timer, delay);
+				}
+			} else if (iter_data.isUpdatePending) {
+				rdp_output->graphics_retry_count = 0;
+				if (rdp_output->graphics_retry_timer)
+					wl_event_source_timer_update(rdp_output->graphics_retry_timer, 0);
+			}
+		}
+#endif
 		if (!iter_data.updateFailed && iter_data.isUpdatePending &&
 		    b->enable_display_power_by_screenupdate) {
 			/* By default, compositor won't update idle timer by screen activity,

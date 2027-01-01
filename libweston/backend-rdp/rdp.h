@@ -190,6 +190,8 @@ struct rdp_head {
 struct rdp_output {
 	struct weston_output base;
 	struct wl_event_source *finish_frame_timer;
+	struct wl_event_source *graphics_retry_timer;
+	unsigned int graphics_retry_count;
 	pixman_image_t *shadow_surface;
 	uint32_t index;
 
