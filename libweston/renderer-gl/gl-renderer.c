@@ -1859,6 +1859,7 @@ gl_renderer_attach_egl(struct weston_surface *es, struct weston_buffer *buffer,
 	}
 	gs->num_images = 0;
 	gs->target = GL_TEXTURE_2D;
+	gs->direct_display = false;
 	es->is_opaque = false;
 	switch (format) {
 	case EGL_TEXTURE_RGB:
@@ -1902,7 +1903,16 @@ gl_renderer_attach_egl(struct weston_surface *es, struct weston_buffer *buffer,
 						 attribs);
 		if (!gs->images[i]) {
 			weston_log("failed to create img for plane %d\n", i);
-			continue;
+			while (gs->num_images > 0) {
+				int plane = --gs->num_images;
+				egl_image_unref(gs->images[plane]);
+				gs->images[plane] = NULL;
+			}
+			gs->buffer_type = BUFFER_TYPE_NULL;
+			gs->shader = NULL;
+			gs->direct_display = false;
+			weston_buffer_send_server_error(buffer, "EGL plane import failed");
+			return;
 		}
 		gs->num_images++;
 
