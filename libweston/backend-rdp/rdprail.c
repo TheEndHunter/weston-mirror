@@ -1850,8 +1850,12 @@ rdp_rail_destroy_window(struct wl_listener *listener, void *data)
 						break;
 					}
 					usleep(10000); /* wait 0.01 sec. */
-					client->CheckFileDescriptor(client);
-					WTSVirtualChannelManagerCheckFileDescriptor(peer_ctx->vcm);
+					if (!client->CheckFileDescriptor(client) ||
+					    !WTSVirtualChannelManagerCheckFileDescriptor(peer_ctx->vcm)) {
+						rdp_debug_error(b, "%s: transport failed while waiting for windowId:0x%x\n",
+								__func__, window_id);
+						break;
+					}
 				}
 			}
 
