@@ -1307,7 +1307,11 @@ gfxredir_client_present_buffer_ack(GfxRedirServerContext *context,
 			  "Client: gfxredir_present_buffer_ack: presentId:0x%lx\n",
 			  presentAck->presentId);
 
-	peer_ctx->acknowledgedFrameId = (uint32_t)presentAck->presentId;
+	if (presentAck->windowId == 0 || presentAck->windowId > UINT32_MAX ||
+	    presentAck->presentId > UINT32_MAX) {
+		rdp_debug_error(b, "Client: PresentBufferAck: invalid identifier\n");
+		return CHANNEL_RC_OK;
+	}
 
 	/* when accessing ID outside of wayland display loop thread, aquire lock */
 	rdp_id_manager_lock(&peer_ctx->windowId);
@@ -1315,7 +1319,12 @@ gfxredir_client_present_buffer_ack(GfxRedirServerContext *context,
 					presentAck->windowId);
 	if (surface) {
 		rail_state = surface->backend_state;
-		rail_state->isUpdatePending = FALSE;
+		if (rail_state && rail_state->isUpdatePending) {
+			peer_ctx->acknowledgedFrameId = (uint32_t)presentAck->presentId;
+			rail_state->isUpdatePending = FALSE;
+		} else {
+			rdp_debug_error(b, "Client: PresentBufferAck: no pending window update\n");
+		}
 	} else {
 		rdp_debug_error(b,
 				"Client: PresentBufferAck: WindowId:0x%lx is not found.\n",
