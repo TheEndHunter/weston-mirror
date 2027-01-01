@@ -2058,12 +2058,15 @@ rdp_rail_schedule_update_window(struct wl_listener *listener, void *data)
 	return;
 }
 
+#include "graphics-retry.h"
+
 struct update_window_iter_data {
 	uint32_t output_id;
 	uint32_t startedFrameId;
 	BOOL needEndFrame;
 	BOOL isUpdatePending;
 	BOOL updateFailed;
+	BOOL retryableFailure;
 #ifdef HAVE_FREERDP_GFXREDIR_H
 	unsigned int pendingPresentations;
 #endif
@@ -2077,6 +2080,7 @@ enum rdp_window_update_result {
 	RDP_WINDOW_UPDATE_OK = 0,
 	RDP_WINDOW_UPDATE_LOCAL_ERROR = -1,
 	RDP_WINDOW_UPDATE_TRANSPORT_ERROR = -2,
+	RDP_WINDOW_UPDATE_RETRYABLE_ERROR = -3,
 };
 
 static int
@@ -2909,7 +2913,8 @@ rdp_rail_update_window(struct weston_surface *surface,
 				/* Publish the ID before the client can acknowledge the send. */
 				uint64_t token = (uint64_t)present_buffer.presentId + 1;
 				__atomic_store_n(&rail_state->pendingPresentation, token, __ATOMIC_RELEASE);
-				if (redir_ctx->PresentBuffer(redir_ctx, &present_buffer) == 0) {
+				UINT present_status = redir_ctx->PresentBuffer(redir_ctx, &present_buffer);
+				if (present_status == CHANNEL_RC_OK) {
 					iter_data->pendingPresentations++;
 					iter_data->isUpdatePending = TRUE;
 				} else {
@@ -2918,8 +2923,9 @@ rdp_rail_update_window(struct weston_surface *surface,
 					rdp_debug_error(b,
 							"PresentBuffer failed for windowId:0x%x\n",
 							window_id);
-					/* Retain damage and first-update state for a later repaint. */
-					return RDP_WINDOW_UPDATE_TRANSPORT_ERROR;
+					/* Only allocation failure is known to precede channel write. */
+					return present_status == CHANNEL_RC_NO_MEMORY ?
+						RDP_WINDOW_UPDATE_RETRYABLE_ERROR : RDP_WINDOW_UPDATE_TRANSPORT_ERROR;
 				}
 			} else
 #endif /* HAVE_FREERDP_GFXREDIR_H */
@@ -3179,8 +3185,11 @@ rdp_rail_update_window_iter(void *element, void *data)
 		 !__atomic_load_n(&rail_state->pendingPresentation, __ATOMIC_ACQUIRE)) {
 		int result = rdp_rail_update_window(surface, iter_data);
 
-		if (result == RDP_WINDOW_UPDATE_TRANSPORT_ERROR)
+		if (result == RDP_WINDOW_UPDATE_TRANSPORT_ERROR ||
+		    result == RDP_WINDOW_UPDATE_RETRYABLE_ERROR) {
 			iter_data->updateFailed = TRUE;
+			iter_data->retryableFailure = result == RDP_WINDOW_UPDATE_RETRYABLE_ERROR;
+		}
 		else if (result == RDP_WINDOW_UPDATE_LOCAL_ERROR)
 			rdp_debug_error(b, "Local graphics update failed for windowId:0x%x\n",
 					rail_state->window_id);
@@ -3437,6 +3446,16 @@ rdp_rail_output_repaint(struct weston_output *output,
 	struct rdp_backend *b = to_rdp_backend(ec);
 	RdpPeerContext *peer_ctx = (RdpPeerContext *)b->rdp_peer->context;
 
+	struct rdp_output *retry_output = container_of(output, struct rdp_output, base);
+
+	if (peer_ctx->graphics_transport_failed)
+		return;
+	struct rdp_output *other_output;
+	wl_list_for_each(other_output, &b->output_list, link) {
+		if (other_output->graphics_retry_armed)
+			return;
+	}
+
 	/* GFXREDIR has one outstanding presentation per window, enforced by
 	 * rdp_rail_update_window_iter. Its global ID watermark is not a count
 	 * of outstanding frames (failed sends and out-of-order ACKs leave gaps).
@@ -3493,23 +3512,34 @@ rdp_rail_output_repaint(struct weston_output *output,
 		}
 		if (iter_data.updateFailed)
 			rdp_debug_error(b, "Graphics repaint incomplete for outputId:%u\n", iter_data.output_id);
+		if (iter_data.updateFailed) {
+			bool retry = false;
 #ifdef HAVE_FREERDP_GFXREDIR_H
-		if (b->use_gfxredir) {
-			struct rdp_output *rdp_output = container_of(output, struct rdp_output, base);
-
-			if (iter_data.updateFailed) {
-				if (rdp_output->graphics_retry_timer && rdp_output->graphics_retry_count < 3) {
-					unsigned int delay = 100u << rdp_output->graphics_retry_count;
-					rdp_output->graphics_retry_count++;
-					wl_event_source_timer_update(rdp_output->graphics_retry_timer, delay);
-				}
-			} else if (iter_data.isUpdatePending) {
-				rdp_output->graphics_retry_count = 0;
-				if (rdp_output->graphics_retry_timer)
-					wl_event_source_timer_update(rdp_output->graphics_retry_timer, 0);
-			}
-		}
+			retry = b->use_gfxredir && iter_data.retryableFailure &&
+				rdp_graphics_retry_delay(peer_ctx->graphics_retry_count) != 0;
 #endif
+			if (retry && retry_output->graphics_retry_timer) {
+				unsigned int delay = rdp_graphics_retry_delay(peer_ctx->graphics_retry_count);
+				if (wl_event_source_timer_update(retry_output->graphics_retry_timer, delay) == 0) {
+					peer_ctx->graphics_retry_count++;
+					retry_output->graphics_retry_armed = true;
+				} else {
+					retry = false;
+				}
+			} else {
+				retry = false;
+			}
+			if (!retry) {
+				/* An incomplete RDPGFX frame cannot safely be replayed in place. */
+				peer_ctx->graphics_transport_failed = true;
+				rdp_debug_error(b, "Graphics transport recovery exhausted; disconnecting peer\n");
+				if (retry_output->graphics_retry_timer &&
+				    wl_event_source_timer_update(retry_output->graphics_retry_timer, 1) == 0)
+					retry_output->graphics_retry_armed = true;
+			}
+		} else if (iter_data.isUpdatePending) {
+			peer_ctx->graphics_retry_count = 0;
+		}
 		if (!iter_data.updateFailed && iter_data.isUpdatePending &&
 		    b->enable_display_power_by_screenupdate) {
 			/* By default, compositor won't update idle timer by screen activity,

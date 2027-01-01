@@ -191,7 +191,7 @@ struct rdp_output {
 	struct weston_output base;
 	struct wl_event_source *finish_frame_timer;
 	struct wl_event_source *graphics_retry_timer;
-	unsigned int graphics_retry_count;
+	bool graphics_retry_armed;
 	pixman_image_t *shadow_surface;
 	uint32_t index;
 
@@ -208,6 +208,8 @@ struct rdp_peer_context {
 	rdpContext _p;
 
 	struct rdp_backend *rdpBackend;
+	bool graphics_transport_failed;
+	unsigned int graphics_retry_count;
 	struct wl_event_source *events[MAX_FREERDP_FDS+1]; // +1 for WTSVirtualChannelManagerGetFileDescriptor
 	RFX_CONTEXT *rfx_context;
 	wStream *encode_stream;
