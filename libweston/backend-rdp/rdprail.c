@@ -2829,6 +2829,8 @@ rdp_rail_update_window(struct weston_surface *surface,
 					rdp_debug_error(b,
 							"PresentBuffer failed for windowId:0x%x\n",
 							window_id);
+					/* Retain damage and first-update state for a later repaint. */
+					return -1;
 				}
 			} else
 #endif /* HAVE_FREERDP_GFXREDIR_H */
