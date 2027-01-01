@@ -2748,9 +2748,9 @@ gl_renderer_surface_copy_content(struct weston_surface *surface,
 				 int width, int height,
 				 bool y_flip, bool is_argb)
 {
-	/*TODO:add scaling support*/
-	assert(target_width == width);
-	assert(target_height == height);
+	/* Scaling is not implemented by the GL readback path. */
+	if (target_width != width || target_height != height)
+		return -1;
 
 	static const GLfloat verts[4 * 2] = {
 		0.0f, 0.0f,
