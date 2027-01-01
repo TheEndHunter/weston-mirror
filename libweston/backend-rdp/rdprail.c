@@ -1242,66 +1242,48 @@ gfxredir_client_graphics_redirection_caps_advertise(GfxRedirServerContext *conte
 	freerdp_peer *client = context->custom;
 	RdpPeerContext *peer_ctx = (RdpPeerContext *)client->context;
 	struct rdp_backend *b = peer_ctx->rdpBackend;
-	const GFXREDIR_CAPS_HEADER *current = (const GFXREDIR_CAPS_HEADER *)redirectionCaps->caps;
-	const GFXREDIR_CAPS_V2_0_PDU *capsV2 = NULL;
-
-	/* dump client caps */
-	uint32_t i = 0;
+	const BYTE *current = redirectionCaps->caps;
+	const BYTE *selected = NULL;
+	GFXREDIR_CAPS_HEADER selectedHeader = {};
 	uint32_t length = redirectionCaps->length;
+	UINT status;
 
-	rdp_debug(b, "Client: gfxredir_caps: length:%d\n",
-		  redirectionCaps->length);
-	while (length <= redirectionCaps->length &&
-	       length >= sizeof(GFXREDIR_CAPS_HEADER)) {
-		rdp_debug(b, "Client: gfxredir_caps[%d]: signature:0x%x\n",
-			  i, current->signature);
-		rdp_debug(b, "Client: gfxredir_caps[%d]: version:0x%x\n",
-			  i, current->version);
-		rdp_debug(b, "Client: gfxredir_caps[%d]: length:%d\n",
-			  i, current->length);
-		if (current->version == GFXREDIR_CAPS_VERSION2_0) {
-			capsV2 = (GFXREDIR_CAPS_V2_0_PDU *)current;
-			rdp_debug(b, "Client: gfxredir_caps[%d]: supportedFeatures:0x%x\n",
-				  i, capsV2->supportedFeatures);
-		}
-		i++;
-		length -= current->length;
-		current = (const GFXREDIR_CAPS_HEADER *)((BYTE*)current + current->length);
-	}
+	if (!current || !length)
+		return ERROR_INVALID_DATA;
 
-	/* select client caps */
-	const GFXREDIR_CAPS_HEADER *selected = NULL;
-	uint32_t selectedVersion = 0;
+	while (length) {
+		GFXREDIR_CAPS_HEADER header;
 
-	current = (const GFXREDIR_CAPS_HEADER *)redirectionCaps->caps;
-	length = redirectionCaps->length;
-	while (length <= redirectionCaps->length &&
-	       length >= sizeof(GFXREDIR_CAPS_HEADER)) {
-		if (current->signature != GFXREDIR_CAPS_SIGNATURE)
+		if (length < GFXREDIR_CAPS_HEADER_SIZE)
 			return ERROR_INVALID_DATA;
-		/* Choose >= ver. 2_0 */
-		if (current->version >= selectedVersion) {
+		memcpy(&header, current, GFXREDIR_CAPS_HEADER_SIZE);
+		if (header.signature != GFXREDIR_CAPS_SIGNATURE ||
+		    header.length < GFXREDIR_CAPS_HEADER_SIZE ||
+		    header.length > length)
+			return ERROR_INVALID_DATA;
+
+		if (header.version == GFXREDIR_CAPS_VERSION2_0) {
+			if (header.length < GFXREDIR_CAPS_HEADER_SIZE + sizeof(UINT32))
+				return ERROR_INVALID_DATA;
 			selected = current;
-			selectedVersion = current->version;
+			selectedHeader = header;
 		}
-		length -= current->length;
-		current = (const GFXREDIR_CAPS_HEADER *)((BYTE*)current + current->length);
+		length -= header.length;
+		current += header.length;
 	}
 
-	/* reply selected caps */
-	if (selected) {
-		GFXREDIR_CAPS_CONFIRM_PDU confirmPdu = {};
-
-		rdp_debug(b, "Client: gfxredir selected caps: version:0x%x\n",
-			  selected->version);
-
-		confirmPdu.version = selected->version; /* return the version of selected caps */
-		confirmPdu.length = selected->length; /* must return same length as selected caps from advertised */
-		confirmPdu.capsData = (const BYTE *)(selected + 1); /* return caps data in selected caps */
-
-		context->GraphicsRedirectionCapsConfirm(context,
-							&confirmPdu);
+	if (!selected) {
+		rdp_debug_error(b, "Client: no supported GFXREDIR capability.\n");
+		return ERROR_INVALID_DATA;
 	}
+
+	GFXREDIR_CAPS_CONFIRM_PDU confirmPdu = {};
+	confirmPdu.version = selectedHeader.version;
+	confirmPdu.length = selectedHeader.length;
+	confirmPdu.capsData = selected + GFXREDIR_CAPS_HEADER_SIZE;
+	status = context->GraphicsRedirectionCapsConfirm(context, &confirmPdu);
+	if (status != CHANNEL_RC_OK)
+		return status;
 
 	/* ready to use graphics redirection channel */
 	peer_ctx->activationGraphicsRedirectionCompleted = true;
