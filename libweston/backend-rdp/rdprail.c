@@ -2058,6 +2058,8 @@ rdp_rail_schedule_update_window(struct wl_listener *listener, void *data)
 	return;
 }
 
+#include "graphics-retry.h"
+
 struct update_window_iter_data {
 	uint32_t output_id;
 	uint32_t startedFrameId;
@@ -3514,10 +3516,10 @@ rdp_rail_output_repaint(struct weston_output *output,
 			bool retry = false;
 #ifdef HAVE_FREERDP_GFXREDIR_H
 			retry = b->use_gfxredir && iter_data.retryableFailure &&
-				peer_ctx->graphics_retry_count < 3;
+				rdp_graphics_retry_delay(peer_ctx->graphics_retry_count) != 0;
 #endif
 			if (retry && retry_output->graphics_retry_timer) {
-				unsigned int delay = 100u << peer_ctx->graphics_retry_count;
+				unsigned int delay = rdp_graphics_retry_delay(peer_ctx->graphics_retry_count);
 				if (wl_event_source_timer_update(retry_output->graphics_retry_timer, delay) == 0) {
 					peer_ctx->graphics_retry_count++;
 					retry_output->graphics_retry_armed = true;
