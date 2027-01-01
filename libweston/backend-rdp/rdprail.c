@@ -2014,6 +2014,7 @@ struct update_window_iter_data {
 	uint32_t startedFrameId;
 	BOOL needEndFrame;
 	BOOL isUpdatePending;
+	BOOL updateFailed;
 };
 
 static int
@@ -3073,14 +3074,18 @@ rdp_rail_update_window_iter(void *element, void *data)
 	 **/
 	assert(rail_state);
 
+	if (iter_data->updateFailed)
+		return;
+
 	if (!(surface->output_mask & (1u << iter_data->output_id)))
 		return;
 
 	if (rail_state->isCursor)
 		rdp_rail_update_cursor(surface);
-	else if (__atomic_load_n(&rail_state->isUpdatePending, __ATOMIC_ACQUIRE) == FALSE)
-		rdp_rail_update_window(surface, iter_data);
-	else
+	else if (__atomic_load_n(&rail_state->isUpdatePending, __ATOMIC_ACQUIRE) == FALSE) {
+		if (rdp_rail_update_window(surface, iter_data) < 0)
+			iter_data->updateFailed = TRUE;
+	} else
 		rdp_debug_verbose(b, "window update is skipped for windowId:0x%x, isUpdatePending = %d\n",
 				  rail_state->window_id,
 				  __atomic_load_n(&rail_state->isUpdatePending, __ATOMIC_ACQUIRE));
@@ -3260,10 +3265,14 @@ rdp_rail_output_repaint(struct weston_output *output,
 
 			endFrame.frameId = iter_data.startedFrameId;
 			rdp_debug_verbose(b, "EndFrame(frameId:0x%x)\n", endFrame.frameId);
-			if (gfx_ctx->EndFrame(gfx_ctx, &endFrame) != CHANNEL_RC_OK)
+			if (gfx_ctx->EndFrame(gfx_ctx, &endFrame) != CHANNEL_RC_OK) {
 				rdp_debug_error(b, "EndFrame failed for frameId:0x%x\n", endFrame.frameId);
+				iter_data.updateFailed = TRUE;
+			}
 		}
-		if (iter_data.isUpdatePending &&
+		if (iter_data.updateFailed)
+			rdp_debug_error(b, "Graphics repaint incomplete for outputId:%u\n", iter_data.output_id);
+		if (!iter_data.updateFailed && iter_data.isUpdatePending &&
 		    b->enable_display_power_by_screenupdate) {
 			/* By default, compositor won't update idle timer by screen activity,
 			   thus, here manually call wake function to postpone idle timer when
