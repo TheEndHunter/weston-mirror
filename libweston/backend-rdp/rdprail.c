@@ -1206,8 +1206,8 @@ rail_grfx_client_frame_acknowledge(RdpgfxServerContext *context,
 	struct rdp_backend *b = peer_ctx->rdpBackend;
 	rdp_debug_verbose(b, "Client: GrfxFrameAcknowledge(queueDepth = 0x%x, frameId = 0x%x, decodedFrame = %d)\n",
 			  frameAcknowledge->queueDepth, frameAcknowledge->frameId, frameAcknowledge->totalFramesDecoded);
-	peer_ctx->acknowledgedFrameId = frameAcknowledge->frameId;
-	peer_ctx->isAcknowledgedSuspended = (frameAcknowledge->queueDepth == 0xffffffff);
+	__atomic_store_n(&peer_ctx->acknowledgedFrameId, frameAcknowledge->frameId, __ATOMIC_RELEASE);
+	__atomic_store_n(&peer_ctx->isAcknowledgedSuspended, (frameAcknowledge->queueDepth == 0xffffffff), __ATOMIC_RELEASE);
 	return CHANNEL_RC_OK;
 }
 
@@ -1321,7 +1321,7 @@ gfxredir_client_present_buffer_ack(GfxRedirServerContext *context,
 		rail_state = surface->backend_state;
 		if (rail_state && __atomic_load_n(&rail_state->isUpdatePending, __ATOMIC_ACQUIRE) &&
 		    rail_state->pendingPresentId == (uint32_t)presentAck->presentId) {
-			peer_ctx->acknowledgedFrameId = (uint32_t)presentAck->presentId;
+			__atomic_store_n(&peer_ctx->acknowledgedFrameId, (uint32_t)presentAck->presentId, __ATOMIC_RELEASE);
 			__atomic_store_n(&rail_state->isUpdatePending, false, __ATOMIC_RELEASE);
 		} else {
 			rdp_debug_error(b, "Client: PresentBufferAck: no matching pending window update\n");
@@ -1852,8 +1852,8 @@ rdp_rail_destroy_window(struct wl_listener *listener, void *data)
 				freerdp_peer *client = peer_ctx->rail_grfx_server_context->custom;
 				int waitRetry = 0;
 				while (__atomic_load_n(&rail_state->isUpdatePending, __ATOMIC_ACQUIRE) ||
-				       (peer_ctx->currentFrameId != peer_ctx->acknowledgedFrameId &&
-				        !peer_ctx->isAcknowledgedSuspended)) {
+				       (__atomic_load_n(&peer_ctx->currentFrameId, __ATOMIC_ACQUIRE) != __atomic_load_n(&peer_ctx->acknowledgedFrameId, __ATOMIC_ACQUIRE) &&
+				        !__atomic_load_n(&peer_ctx->isAcknowledgedSuspended, __ATOMIC_ACQUIRE))) {
 					if (++waitRetry > 1000) { /* timeout after 10 sec. */
 						rdp_debug_error(b, "%s: update is still pending in client side (windowId:0x%x)\n",
 								__func__, window_id);
@@ -2779,7 +2779,7 @@ rdp_rail_update_window(struct weston_surface *surface,
 				}
 
 				present_buffer.timestamp = 0; /* set 0 to disable A/V sync at client side */
-				present_buffer.presentId = ++peer_ctx->currentFrameId;
+				present_buffer.presentId = __atomic_add_fetch(&peer_ctx->currentFrameId, 1, __ATOMIC_ACQ_REL);
 				present_buffer.windowId = window_id;
 				present_buffer.bufferId = rail_state->buffer_id;
 				present_buffer.orientation = 0; /* 0, 90, 180 or 270 */
@@ -2896,7 +2896,7 @@ rdp_rail_update_window(struct weston_surface *surface,
 				if (iter_data->needEndFrame == FALSE) {
 					/* if frame is not started yet, send StartFrame first before sendng surface command. */
 					RDPGFX_START_FRAME_PDU startFrame = {};
-					startFrame.frameId = ++peer_ctx->currentFrameId;
+					startFrame.frameId = __atomic_add_fetch(&peer_ctx->currentFrameId, 1, __ATOMIC_ACQ_REL);
 					rdp_debug_verbose(b, "StartFrame(frameId:0x%x, windowId:0x%x)\n",
 							  startFrame.frameId,
 							  window_id);
@@ -3174,8 +3174,8 @@ rdp_rail_output_repaint(struct weston_output *output,
 	struct rdp_backend *b = to_rdp_backend(ec);
 	RdpPeerContext *peer_ctx = (RdpPeerContext *)b->rdp_peer->context;
 
-	if (peer_ctx->isAcknowledgedSuspended ||
-	    ((peer_ctx->currentFrameId - peer_ctx->acknowledgedFrameId) < 2)) {
+	if (__atomic_load_n(&peer_ctx->isAcknowledgedSuspended, __ATOMIC_ACQUIRE) ||
+	    ((__atomic_load_n(&peer_ctx->currentFrameId, __ATOMIC_ACQUIRE) - __atomic_load_n(&peer_ctx->acknowledgedFrameId, __ATOMIC_ACQUIRE)) < 2)) {
 		struct update_window_iter_data iter_data = {};
 
 		/* notify window z order to client first,
@@ -3185,9 +3185,9 @@ rdp_rail_output_repaint(struct weston_output *output,
 			peer_ctx->is_window_zorder_dirty = false;
 		}
 		rdp_debug_verbose(b, "currentFrameId:0x%x, acknowledgedFrameId:0x%x, isAcknowledgedSuspended:%d\n",
-				   peer_ctx->currentFrameId,
-				   peer_ctx->acknowledgedFrameId,
-				   peer_ctx->isAcknowledgedSuspended);
+				   __atomic_load_n(&peer_ctx->currentFrameId, __ATOMIC_ACQUIRE),
+				   __atomic_load_n(&peer_ctx->acknowledgedFrameId, __ATOMIC_ACQUIRE),
+				   __atomic_load_n(&peer_ctx->isAcknowledgedSuspended, __ATOMIC_ACQUIRE));
 
 		iter_data.output_id = output->id;
 		rdp_id_manager_for_each(&peer_ctx->windowId,
@@ -3212,9 +3212,9 @@ rdp_rail_output_repaint(struct weston_output *output,
 		}
 	} else {
 		rdp_debug_verbose(b, "frame update is skipped. currentFrameId:%d, acknowledgedFrameId:%d, isAcknowledgedSuspended:%d\n",
-				  peer_ctx->currentFrameId,
-				  peer_ctx->acknowledgedFrameId,
-				  peer_ctx->isAcknowledgedSuspended);
+				  __atomic_load_n(&peer_ctx->currentFrameId, __ATOMIC_ACQUIRE),
+				  __atomic_load_n(&peer_ctx->acknowledgedFrameId, __ATOMIC_ACQUIRE),
+				  __atomic_load_n(&peer_ctx->isAcknowledgedSuspended, __ATOMIC_ACQUIRE));
 	}
 	return;
 }
@@ -4178,8 +4178,8 @@ rdp_rail_peer_init(freerdp_peer *client, RdpPeerContext *peer_ctx)
 	}
 #endif /* HAVE_FREERDP_GFXREDIR_H */
 
-	peer_ctx->currentFrameId = 0;
-	peer_ctx->acknowledgedFrameId = 0;
+	__atomic_store_n(&peer_ctx->currentFrameId, 0, __ATOMIC_RELEASE);
+	__atomic_store_n(&peer_ctx->acknowledgedFrameId, 0, __ATOMIC_RELEASE);
 
 	return TRUE;
 
