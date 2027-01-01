@@ -1319,10 +1319,10 @@ gfxredir_client_present_buffer_ack(GfxRedirServerContext *context,
 					presentAck->windowId);
 	if (surface) {
 		rail_state = surface->backend_state;
-		if (rail_state && rail_state->isUpdatePending &&
+		if (rail_state && __atomic_load_n(&rail_state->isUpdatePending, __ATOMIC_ACQUIRE) &&
 		    rail_state->pendingPresentId == (uint32_t)presentAck->presentId) {
 			peer_ctx->acknowledgedFrameId = (uint32_t)presentAck->presentId;
-			rail_state->isUpdatePending = FALSE;
+			__atomic_store_n(&rail_state->isUpdatePending, false, __ATOMIC_RELEASE);
 		} else {
 			rdp_debug_error(b, "Client: PresentBufferAck: no matching pending window update\n");
 		}
@@ -1851,7 +1851,7 @@ rdp_rail_destroy_window(struct wl_listener *listener, void *data)
 				/* TODO: Defer destroy to FreeRDP callback ? */
 				freerdp_peer *client = peer_ctx->rail_grfx_server_context->custom;
 				int waitRetry = 0;
-				while (rail_state->isUpdatePending ||
+				while (__atomic_load_n(&rail_state->isUpdatePending, __ATOMIC_ACQUIRE) ||
 				       (peer_ctx->currentFrameId != peer_ctx->acknowledgedFrameId &&
 				        !peer_ctx->isAcknowledgedSuspended)) {
 					if (++waitRetry > 1000) { /* timeout after 10 sec. */
@@ -2567,7 +2567,7 @@ rdp_rail_update_window(struct weston_surface *surface,
 
 #ifdef HAVE_FREERDP_GFXREDIR_H
 				if (b->use_gfxredir) {
-					assert(rail_state->isUpdatePending == FALSE);
+					assert(__atomic_load_n(&rail_state->isUpdatePending, __ATOMIC_ACQUIRE) == FALSE);
 
 					if (rail_state->surfaceBuffer) {
 						rdp_destroy_shared_buffer(surface);
@@ -2797,11 +2797,13 @@ rdp_rail_update_window(struct weston_surface *surface,
 					present_buffer.opaqueRects = NULL;
 				}
 
+				/* Publish the ID before the client can acknowledge the send. */
+				rail_state->pendingPresentId = (uint32_t)present_buffer.presentId;
+				__atomic_store_n(&rail_state->isUpdatePending, true, __ATOMIC_RELEASE);
 				if (redir_ctx->PresentBuffer(redir_ctx, &present_buffer) == 0) {
-					rail_state->pendingPresentId = (uint32_t)present_buffer.presentId;
-					rail_state->isUpdatePending = TRUE;
 					iter_data->isUpdatePending = TRUE;
 				} else {
+					__atomic_store_n(&rail_state->isUpdatePending, false, __ATOMIC_RELEASE);
 					rdp_debug_error(b,
 							"PresentBuffer failed for windowId:0x%x\n",
 							window_id);
@@ -3025,12 +3027,12 @@ rdp_rail_update_window_iter(void *element, void *data)
 
 	if (rail_state->isCursor)
 		rdp_rail_update_cursor(surface);
-	else if (rail_state->isUpdatePending == FALSE)
+	else if (__atomic_load_n(&rail_state->isUpdatePending, __ATOMIC_ACQUIRE) == FALSE)
 		rdp_rail_update_window(surface, iter_data);
 	else
 		rdp_debug_verbose(b, "window update is skipped for windowId:0x%x, isUpdatePending = %d\n",
 				  rail_state->window_id,
-				  rail_state->isUpdatePending);
+				  __atomic_load_n(&rail_state->isUpdatePending, __ATOMIC_ACQUIRE));
 }
 
 static uint32_t
@@ -4399,7 +4401,7 @@ rdp_rail_dump_window_iter(void *element, void *data)
 	fprintf(fp, "    forceRecreateSurface:%d, error:%d\n",
 		rail_state->forceRecreateSurface, rail_state->error);
 	fprintf(fp, "    isUdatePending:%d, isFirstUpdateDone:%d\n",
-		rail_state->isUpdatePending, rail_state->isFirstUpdateDone);
+		__atomic_load_n(&rail_state->isUpdatePending, __ATOMIC_ACQUIRE), rail_state->isFirstUpdateDone);
 	fprintf(fp, "    surface:0x%p\n", surface);
 	wl_list_for_each(view, &surface->views, surface_link) {
 		fprintf(fp, "    view: %p\n", view);
