@@ -1321,6 +1321,21 @@ gfxredir_client_graphics_redirection_caps_advertise(GfxRedirServerContext *conte
 	return CHANNEL_RC_OK;
 }
 
+struct gfxredir_repaint_task {
+	struct rdp_loop_task base;
+	RdpPeerContext *peer_ctx;
+};
+
+static void
+gfxredir_repaint_callback(bool freeOnly, void *arg)
+{
+	struct gfxredir_repaint_task *task = wl_container_of(arg, task, base);
+
+	if (!freeOnly)
+		weston_compositor_damage_all(task->peer_ctx->rdpBackend->compositor);
+	free(task);
+}
+
 static UINT
 gfxredir_client_present_buffer_ack(GfxRedirServerContext *context,
 				   const GFXREDIR_PRESENT_BUFFER_ACK_PDU *presentAck)
@@ -1330,6 +1345,7 @@ gfxredir_client_present_buffer_ack(GfxRedirServerContext *context,
 	struct rdp_backend *b = peer_ctx->rdpBackend;
 	struct weston_surface *surface;
 	struct weston_surface_rail_state *rail_state;
+	bool repaint = false;
 
 	rdp_debug_verbose(b,
 			  "Client: gfxredir_present_buffer_ack: windowId:0x%lx\n",
@@ -1355,6 +1371,7 @@ gfxredir_client_present_buffer_ack(GfxRedirServerContext *context,
 			/* Older valid per-window acknowledgements still release that window. */
 			rdp_rail_advance_frame_ack(peer_ctx, (uint32_t)presentAck->presentId);
 			__atomic_store_n(&rail_state->isUpdatePending, false, __ATOMIC_RELEASE);
+			repaint = true;
 		} else {
 			rdp_debug_error(b, "Client: PresentBufferAck: no matching pending window update\n");
 		}
@@ -1364,6 +1381,18 @@ gfxredir_client_present_buffer_ack(GfxRedirServerContext *context,
 				presentAck->windowId);
 	}
 	rdp_id_manager_unlock(&peer_ctx->windowId);
+
+	if (repaint) {
+		struct gfxredir_repaint_task *task = malloc(sizeof(*task));
+
+		if (task) {
+			task->peer_ctx = peer_ctx;
+			rdp_dispatch_task_to_display_loop(peer_ctx, gfxredir_repaint_callback,
+						 &task->base);
+		} else {
+			rdp_debug_error(b, "Unable to allocate GFXREDIR repaint task\n");
+		}
+	}
 
 	return CHANNEL_RC_OK;
 }
