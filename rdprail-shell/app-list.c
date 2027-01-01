@@ -869,23 +869,28 @@ translate_to_windows_path(struct desktop_shell *shell, char *image_name, size_t 
 		}
 
 		if (pid == 0) {
-			if (dup2(pipe[1], STDOUT_FILENO) < 0) {
-				shell_rdp_debug(shell, "app_list_monitor_thread: dup2 failed: %s\n", strerror(errno));
+			char *argv[] = {
+				"/usr/bin/wslpath",
+				"-w",
+				image_name,
+				NULL
+			};
+
+			/* Close the read end before redirecting stdout: it may be fd 1. */
+			close(pipe[0]);
+			if (pipe[1] == STDOUT_FILENO) {
+				/* pipe2 set CLOEXEC even when stdout was initially closed. */
+				if (fcntl(STDOUT_FILENO, F_SETFD, 0) < 0)
+					_exit(126);
 			} else {
-				char *argv[] = {
-					"/usr/bin/wslpath",
-					"-w",
-					image_name,
-					0
-				};
-
-				close(pipe[0]);
+				if (dup2(pipe[1], STDOUT_FILENO) < 0)
+					_exit(126);
 				close(pipe[1]);
-
-				if (execv(argv[0], argv) < 0)
-					shell_rdp_debug(shell, "app_list_monitor_thread: execv failed: %s\n", strerror(errno));
 			}
-			_exit(EXIT_SUCCESS);
+
+			/* Avoid compositor logging and other lock-taking calls after fork. */
+			execv(argv[0], argv);
+			_exit(127);
 		}
 
 		close(pipe[1]);
