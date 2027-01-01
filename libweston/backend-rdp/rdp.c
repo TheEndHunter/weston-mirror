@@ -563,11 +563,23 @@ rdp_output_disable(struct weston_output *base)
 		output->shadow_surface = NULL;
 	}
 
+	bool retry_was_armed = output->graphics_retry_armed;
 	if (output->graphics_retry_timer) {
 		wl_event_source_remove(output->graphics_retry_timer);
 		output->graphics_retry_timer = NULL;
 	}
 	output->graphics_retry_armed = false;
+
+	/* Removing the retry owner must not strand damage on other outputs. */
+	if (retry_was_armed) {
+		struct rdp_backend *b = to_rdp_backend(base->compositor);
+		struct rdp_output *other;
+
+		wl_list_for_each(other, &b->output_list, link) {
+			if (other != output && other->base.enabled)
+				weston_output_schedule_repaint(&other->base);
+		}
+	}
 	wl_event_source_remove(output->finish_frame_timer);
 
 	return 0;
