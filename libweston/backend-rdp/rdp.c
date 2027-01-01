@@ -309,7 +309,13 @@ rdp_graphics_retry_handler(void *data)
 			freerdp_peer_free(client);
 			return 0;
 		}
-		weston_output_schedule_repaint(&output->base);
+		struct rdp_output *other;
+
+		/* All outputs may have accumulated damage during session backoff. */
+		wl_list_for_each(other, &b->output_list, link) {
+			if (other->base.enabled)
+				weston_output_schedule_repaint(&other->base);
+		}
 	}
 	return 0;
 }
