@@ -1335,7 +1335,8 @@ gfxredir_schedule_dirty_window(void *element, void *data)
 
 	if (!rail_state || rail_state->isCursor ||
 	    __atomic_load_n(&rail_state->isUpdatePending, __ATOMIC_ACQUIRE) ||
-	    !pixman_region32_not_empty(&rail_state->damage))
+	    (!pixman_region32_not_empty(&rail_state->damage) &&
+	     !rail_state->forceUpdateWindowState && !rail_state->forceRecreateSurface))
 		return;
 
 	wl_list_for_each(output, &surface->compositor->output_list, link) {
@@ -2068,6 +2069,10 @@ struct update_window_iter_data {
 #endif
 };
 
+#ifdef HAVE_FREERDP_GFXREDIR_H
+#define GFXREDIR_MAX_PENDING_PRESENTATIONS 2
+#endif
+
 enum rdp_window_update_result {
 	RDP_WINDOW_UPDATE_OK = 0,
 	RDP_WINDOW_UPDATE_LOCAL_ERROR = -1,
@@ -2591,6 +2596,12 @@ rdp_rail_update_window(struct weston_surface *surface,
 
 		rail_state->forceUpdateWindowState = false;
 	}
+
+	/* Metadata orders above do not consume a presentation slot. */
+#ifdef HAVE_FREERDP_GFXREDIR_H
+	if (b->use_gfxredir && iter_data->pendingPresentations >= GFXREDIR_MAX_PENDING_PRESENTATIONS)
+		return RDP_WINDOW_UPDATE_OK;
+#endif
 
 	/* update window buffer contents */
 	{
@@ -3122,7 +3133,6 @@ rdp_rail_update_window(struct weston_surface *surface,
 /* Count actual pending windows, not gaps in the global frame ID sequence.
  * ACKs during this pass can only make this snapshot conservative.
  */
-#define GFXREDIR_MAX_PENDING_PRESENTATIONS 2
 static void
 rdp_rail_count_pending_presentations(void *element, void *data)
 {
@@ -3158,11 +3168,6 @@ rdp_rail_update_window_iter(void *element, void *data)
 	if (rail_state->isCursor)
 		rdp_rail_update_cursor(surface);
 	else if (__atomic_load_n(&rail_state->isUpdatePending, __ATOMIC_ACQUIRE) == FALSE) {
-#ifdef HAVE_FREERDP_GFXREDIR_H
-		if (b->use_gfxredir &&
-		    iter_data->pendingPresentations >= GFXREDIR_MAX_PENDING_PRESENTATIONS)
-			return;
-#endif
 		int result = rdp_rail_update_window(surface, iter_data);
 
 		if (result == RDP_WINDOW_UPDATE_TRANSPORT_ERROR)
