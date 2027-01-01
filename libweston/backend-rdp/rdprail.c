@@ -2017,6 +2017,12 @@ struct update_window_iter_data {
 	BOOL updateFailed;
 };
 
+enum rdp_window_update_result {
+	RDP_WINDOW_UPDATE_OK = 0,
+	RDP_WINDOW_UPDATE_LOCAL_ERROR = -1,
+	RDP_WINDOW_UPDATE_TRANSPORT_ERROR = -2,
+};
+
 static int
 rdp_rail_update_window(struct weston_surface *surface,
 		       struct update_window_iter_data *iter_data)
@@ -2845,7 +2851,7 @@ rdp_rail_update_window(struct weston_surface *surface,
 							"PresentBuffer failed for windowId:0x%x\n",
 							window_id);
 					/* Retain damage and first-update state for a later repaint. */
-					return -1;
+					return RDP_WINDOW_UPDATE_TRANSPORT_ERROR;
 				}
 			} else
 #endif /* HAVE_FREERDP_GFXREDIR_H */
@@ -2943,7 +2949,7 @@ rdp_rail_update_window(struct weston_surface *surface,
 						rdp_debug_error(b, "StartFrame failed for windowId:0x%x\n", window_id);
 						free(data);
 						free(alpha);
-						return -1;
+						return RDP_WINDOW_UPDATE_TRANSPORT_ERROR;
 					}
 					iter_data->startedFrameId = startFrame.frameId;
 					iter_data->needEndFrame = TRUE;
@@ -2972,7 +2978,7 @@ rdp_rail_update_window(struct weston_surface *surface,
 					rdp_debug_error(b, "Alpha SurfaceCommand failed for windowId:0x%x\n", window_id);
 					free(data);
 					free(alpha);
-					return -1;
+					return RDP_WINDOW_UPDATE_TRANSPORT_ERROR;
 				}
 
 				/* send bitmap data */
@@ -2986,7 +2992,7 @@ rdp_rail_update_window(struct weston_surface *surface,
 					rdp_debug_error(b, "Bitmap SurfaceCommand failed for windowId:0x%x\n", window_id);
 					free(data);
 					free(alpha);
-					return -1;
+					return RDP_WINDOW_UPDATE_TRANSPORT_ERROR;
 				}
 
 				free(data);
@@ -3083,8 +3089,13 @@ rdp_rail_update_window_iter(void *element, void *data)
 	if (rail_state->isCursor)
 		rdp_rail_update_cursor(surface);
 	else if (__atomic_load_n(&rail_state->isUpdatePending, __ATOMIC_ACQUIRE) == FALSE) {
-		if (rdp_rail_update_window(surface, iter_data) < 0)
+		int result = rdp_rail_update_window(surface, iter_data);
+
+		if (result == RDP_WINDOW_UPDATE_TRANSPORT_ERROR)
 			iter_data->updateFailed = TRUE;
+		else if (result == RDP_WINDOW_UPDATE_LOCAL_ERROR)
+			rdp_debug_error(b, "Local graphics update failed for windowId:0x%x\n",
+					rail_state->window_id);
 	} else
 		rdp_debug_verbose(b, "window update is skipped for windowId:0x%x, isUpdatePending = %d\n",
 				  rail_state->window_id,
