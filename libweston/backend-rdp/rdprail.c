@@ -4824,23 +4824,35 @@ rdp_rail_notify_app_list(void *rdp_backend,
 			update_app_list.flags |= RDPAPPLIST_FIELD_WORKINGDIR;
 		}
 		if (app_list_data->appIcon) { /* icon is optional. */
-			iconData.flags = 0;
-			iconData.iconWidth = pixman_image_get_width(app_list_data->appIcon);
-			iconData.iconHeight = pixman_image_get_height(app_list_data->appIcon);
-			iconData.iconStride = pixman_image_get_stride(app_list_data->appIcon);
-			iconData.iconBpp = 32;
-			if (pixman_image_get_format(app_list_data->appIcon) != PIXMAN_a8r8g8b8)
+			int width = pixman_image_get_width(app_list_data->appIcon);
+			int height = pixman_image_get_height(app_list_data->appIcon);
+			int stride = pixman_image_get_stride(app_list_data->appIcon);
+			const char *src = (const char *)pixman_image_get_data(app_list_data->appIcon);
+
+			if (width <= 0 || height <= 0 || stride <= 0 || !src ||
+			    (uint64_t)width * 4 > (uint64_t)stride ||
+			    (uint64_t)height * stride > UINT32_MAX ||
+			    pixman_image_get_format(app_list_data->appIcon) != PIXMAN_a8r8g8b8)
 				goto Exit_updatePath;
+
+			iconData.flags = 0;
+			iconData.iconWidth = width;
+			iconData.iconHeight = height;
+			iconData.iconStride = stride;
+			iconData.iconBpp = 32;
 			iconData.iconFormat = RDPAPPLIST_ICON_FORMAT_BMP;
-			iconData.iconBitsLength = iconData.iconHeight * iconData.iconStride;
-			iconData.iconBits = xmalloc(iconData.iconBitsLength);
-			char *src = (char *)pixman_image_get_data(app_list_data->appIcon);
-			char *dst = (char *)iconData.iconBits + (iconData.iconHeight-1) * iconData.iconStride;
+			iconData.iconBitsLength = (uint32_t)((uint64_t)height * stride);
+			iconData.iconBits = malloc(iconData.iconBitsLength);
+			if (!iconData.iconBits) {
+				status = ERROR_NOT_ENOUGH_MEMORY;
+				goto Exit_updatePath;
+			}
 
 			for (uint32_t i = 0; i < iconData.iconHeight; i++) {
-				memcpy(dst, src, iconData.iconStride);
-				src += iconData.iconStride;
-				dst -= iconData.iconStride;
+				size_t src_offset = (size_t)i * iconData.iconStride;
+				size_t dst_offset = (size_t)(iconData.iconHeight - 1 - i) * iconData.iconStride;
+				memcpy((char *)iconData.iconBits + dst_offset,
+				       src + src_offset, iconData.iconStride);
 			}
 			update_app_list.appIcon = &iconData;
 			update_app_list.flags |= RDPAPPLIST_FIELD_ICON;
