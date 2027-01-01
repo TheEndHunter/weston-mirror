@@ -3427,14 +3427,20 @@ rdp_rail_peer_activate(freerdp_peer* client)
 		handshakeEx.railHandshakeFlags = railHandshakeFlags;
 		if (rail_ctx->ServerHandshakeEx(rail_ctx, &handshakeEx) != CHANNEL_RC_OK)
 			goto error_exit;
-		client->DrainOutputBuffer(client);
+		if (client->DrainOutputBuffer(client) < 0) {
+			rdp_debug_error(b, "RAIL handshake output drain failed.\n");
+			goto error_exit;
+		}
 	} else {
 		RAIL_HANDSHAKE_ORDER handshake = {};
 
 		handshake.buildNumber = 0;
 		if (rail_ctx->ServerHandshake(rail_ctx, &handshake) != CHANNEL_RC_OK)
 			goto error_exit;
-		client->DrainOutputBuffer(client);
+		if (client->DrainOutputBuffer(client) < 0) {
+			rdp_debug_error(b, "RAIL handshake output drain failed.\n");
+			goto error_exit;
+		}
 	}
 
 	/* wait handshake reponse from client */
