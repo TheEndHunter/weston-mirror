@@ -2015,6 +2015,9 @@ struct update_window_iter_data {
 	BOOL needEndFrame;
 	BOOL isUpdatePending;
 	BOOL updateFailed;
+#ifdef HAVE_FREERDP_GFXREDIR_H
+	unsigned int pendingPresentations;
+#endif
 };
 
 enum rdp_window_update_result {
@@ -2844,6 +2847,7 @@ rdp_rail_update_window(struct weston_surface *surface,
 				rail_state->pendingPresentId = (uint32_t)present_buffer.presentId;
 				__atomic_store_n(&rail_state->isUpdatePending, true, __ATOMIC_RELEASE);
 				if (redir_ctx->PresentBuffer(redir_ctx, &present_buffer) == 0) {
+					iter_data->pendingPresentations++;
 					iter_data->isUpdatePending = TRUE;
 				} else {
 					__atomic_store_n(&rail_state->isUpdatePending, false, __ATOMIC_RELEASE);
@@ -3066,6 +3070,23 @@ rdp_rail_update_window(struct weston_surface *surface,
 	return 0;
 }
 
+#ifdef HAVE_FREERDP_GFXREDIR_H
+/* Count actual pending windows, not gaps in the global frame ID sequence.
+ * ACKs during this pass can only make this snapshot conservative.
+ */
+#define GFXREDIR_MAX_PENDING_PRESENTATIONS 2
+static void
+rdp_rail_count_pending_presentations(void *element, void *data)
+{
+	struct weston_surface *surface = element;
+	struct weston_surface_rail_state *rail_state = surface->backend_state;
+	struct update_window_iter_data *iter_data = data;
+
+	if (rail_state && __atomic_load_n(&rail_state->isUpdatePending, __ATOMIC_ACQUIRE))
+		iter_data->pendingPresentations++;
+}
+#endif
+
 static void
 rdp_rail_update_window_iter(void *element, void *data)
 {
@@ -3089,6 +3110,11 @@ rdp_rail_update_window_iter(void *element, void *data)
 	if (rail_state->isCursor)
 		rdp_rail_update_cursor(surface);
 	else if (__atomic_load_n(&rail_state->isUpdatePending, __ATOMIC_ACQUIRE) == FALSE) {
+#ifdef HAVE_FREERDP_GFXREDIR_H
+		if (b->use_gfxredir &&
+		    iter_data->pendingPresentations >= GFXREDIR_MAX_PENDING_PRESENTATIONS)
+			return;
+#endif
 		int result = rdp_rail_update_window(surface, iter_data);
 
 		if (result == RDP_WINDOW_UPDATE_TRANSPORT_ERROR)
@@ -3286,6 +3312,12 @@ rdp_rail_output_repaint(struct weston_output *output,
 				   __atomic_load_n(&peer_ctx->isAcknowledgedSuspended, __ATOMIC_ACQUIRE));
 
 		iter_data.output_id = output->id;
+#ifdef HAVE_FREERDP_GFXREDIR_H
+		if (b->use_gfxredir)
+			rdp_id_manager_for_each(&peer_ctx->windowId,
+						rdp_rail_count_pending_presentations,
+						&iter_data);
+#endif
 		rdp_id_manager_for_each(&peer_ctx->windowId,
 					rdp_rail_update_window_iter,
 					&iter_data);
