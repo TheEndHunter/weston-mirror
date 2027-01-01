@@ -36,6 +36,7 @@
 #include <libweston/zalloc.h>
 #include <libweston/libweston.h>
 #include "weston.h"
+#include "wslgd-socket.h"
 
 WL_EXPORT int
 wet_module_init(struct weston_compositor *compositor,
@@ -47,6 +48,17 @@ wet_module_init(struct weston_compositor *compositor,
 	if (!socket_path) {
 		weston_log("%s: socket path is not specified\n", __func__);
 		return 0;
+	}
+
+	const char *runtime = getenv("XDG_RUNTIME_DIR");
+	const char *display = getenv("WAYLAND_DISPLAY");
+	if (runtime && !strcmp(runtime, "/mnt/wslg/runtime-dir") &&
+	    display && !strcmp(display, "wayland-0")) {
+		int ret = wslgd_grant_wayland("/mnt/wslg/runtime-dir/wayland-0",
+					      getenv("WSLG_WAYLAND_UID"));
+		if (ret < 0)
+			weston_log("WSLG_WAYLAND_UID: no grant applied: %s\n",
+				   strerror(-ret));
 	}
 
 	int socket_fd = socket(PF_LOCAL, SOCK_SEQPACKET, 0);
