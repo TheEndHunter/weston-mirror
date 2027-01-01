@@ -544,7 +544,6 @@ rdp_output_enable(struct weston_output *base)
 	loop = wl_display_get_event_loop(b->compositor->wl_display);
 	output->finish_frame_timer = wl_event_loop_add_timer(loop, finish_frame_handler, output);
 	output->graphics_retry_timer = wl_event_loop_add_timer(loop, rdp_graphics_retry_handler, output);
-	output->graphics_retry_count = 0;
 	output->graphics_retry_armed = false;
 
 	return 0;
@@ -568,7 +567,6 @@ rdp_output_disable(struct weston_output *base)
 		wl_event_source_remove(output->graphics_retry_timer);
 		output->graphics_retry_timer = NULL;
 	}
-	output->graphics_retry_count = 0;
 	output->graphics_retry_armed = false;
 	wl_event_source_remove(output->finish_frame_timer);
 
@@ -867,7 +865,6 @@ rdp_peer_context_free(freerdp_peer* client, RdpPeerContext* context)
 		wl_list_for_each(output, &b->output_list, link) {
 			if (output->graphics_retry_timer)
 				wl_event_source_timer_update(output->graphics_retry_timer, 0);
-			output->graphics_retry_count = 0;
 			output->graphics_retry_armed = false;
 		}
 		context->rdpBackend->rdp_peer = NULL;
