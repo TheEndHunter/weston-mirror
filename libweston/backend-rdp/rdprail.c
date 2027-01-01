@@ -2599,7 +2599,7 @@ rdp_rail_update_window(struct weston_surface *surface,
 									if (redir_ctx->CreateBuffer(redir_ctx, &create_buffer) == 0) {
 										rail_state->surfaceBuffer = rail_state->shared_memory.addr;
 										rail_state->buffer_id = create_buffer.bufferId;
-																				rail_state->bufferWidth = copy_buffer_width;
+										rail_state->bufferWidth = copy_buffer_width;
 										rail_state->bufferHeight = copy_buffer_height;
 									} else {
 										rdp_id_manager_free_id(&peer_ctx->bufferId, new_buffer_id);
@@ -2861,12 +2861,17 @@ rdp_rail_update_window(struct weston_surface *surface,
 						alphaSize = alphaCodecHeaderSize + 2; /* alpha value + size in byte. */
 					} else if (bitmapSize < 0xFFFF) {
 						alpha[alphaCodecHeaderSize+1] = 0xFF;
-						*(short*)&(alpha[alphaCodecHeaderSize+2]) = (short)bitmapSize;
+						alpha[alphaCodecHeaderSize+2] = (BYTE)bitmapSize;
+						alpha[alphaCodecHeaderSize+3] = (BYTE)((uint32_t)bitmapSize >> 8);
 						alphaSize = alphaCodecHeaderSize+4; /* alpha value + 1 + size in short. */
 					} else {
 						alpha[alphaCodecHeaderSize+1] = 0xFF;
-						*(short*)&(alpha[alphaCodecHeaderSize+2]) = 0xFFFF;
-						*(int*)&(alpha[alphaCodecHeaderSize+4]) = bitmapSize;
+						alpha[alphaCodecHeaderSize+2] = 0xFF;
+						alpha[alphaCodecHeaderSize+3] = 0xFF;
+						alpha[alphaCodecHeaderSize+4] = (BYTE)((uint32_t)bitmapSize >> 0);
+						alpha[alphaCodecHeaderSize+5] = (BYTE)((uint32_t)bitmapSize >> 8);
+						alpha[alphaCodecHeaderSize+6] = (BYTE)((uint32_t)bitmapSize >> 16);
+						alpha[alphaCodecHeaderSize+7] = (BYTE)((uint32_t)bitmapSize >> 24);
 						alphaSize = alphaCodecHeaderSize+8; /* alpha value + 1 + 2 + size in int. */
 					}
 				}
