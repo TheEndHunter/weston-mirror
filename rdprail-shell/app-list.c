@@ -1091,14 +1091,21 @@ app_list_monitor_thread(LPVOID arg)
 			break;
 		}
 
-		/* winpr doesn't support auto-reset event */
-		ResetEvent(events[status - WAIT_OBJECT_0]);
-
-		/* Timeout */
+		/* Timeout is not an index into the event array. */
 		if (status == WAIT_TIMEOUT) {
 			retry_find_icon_file(shell);
 			continue;
 		}
+
+		if (status - WAIT_OBJECT_0 >= num_events) {
+			shell_rdp_debug_error(shell, "app_list_monitor_thread: unexpected wait status %u\n",
+					      (unsigned int)status);
+			error = ERROR_INTERNAL_ERROR;
+			break;
+		}
+
+		/* winpr doesn't support auto-reset event */
+		ResetEvent(events[status - WAIT_OBJECT_0]);
 
 		/* Stop Event */
 		if (status == WAIT_OBJECT_0) {
