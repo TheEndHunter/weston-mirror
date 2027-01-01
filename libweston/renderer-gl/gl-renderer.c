@@ -179,6 +179,7 @@ struct gl_surface_state {
 
 	struct egl_image* images[3];
 	GLenum target;
+	GLenum texture_target;
 	int num_images;
 
 	struct weston_buffer_reference buffer_ref;
@@ -1685,7 +1686,20 @@ ensure_textures(struct gl_surface_state *gs, int num_textures)
 {
 	int i;
 
-	if (num_textures <= gs->num_textures)
+	/* Texture names cannot be rebound to a different GL target. */
+	if (gs->num_textures && gs->texture_target != gs->target) {
+		glDeleteTextures(gs->num_textures, gs->textures);
+		gs->num_textures = 0;
+	}
+
+	if (num_textures < gs->num_textures) {
+		glDeleteTextures(gs->num_textures - num_textures,
+				 &gs->textures[num_textures]);
+		gs->num_textures = num_textures;
+	}
+
+	gs->texture_target = gs->target;
+	if (num_textures == gs->num_textures)
 		return;
 
 	for (i = gs->num_textures; i < num_textures; i++) {
