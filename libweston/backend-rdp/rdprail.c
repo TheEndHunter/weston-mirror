@@ -1327,12 +1327,31 @@ struct gfxredir_repaint_task {
 };
 
 static void
+gfxredir_schedule_dirty_window(void *element, void *data)
+{
+	struct weston_surface *surface = element;
+	struct weston_surface_rail_state *rail_state = surface->backend_state;
+	struct weston_output *output;
+
+	if (!rail_state || rail_state->isCursor ||
+	    __atomic_load_n(&rail_state->isUpdatePending, __ATOMIC_ACQUIRE) ||
+	    !pixman_region32_not_empty(&rail_state->damage))
+		return;
+
+	wl_list_for_each(output, &surface->compositor->output_list, link) {
+		if (surface->output_mask & (1u << output->id))
+			weston_output_schedule_repaint(output);
+	}
+}
+
+static void
 gfxredir_repaint_callback(bool freeOnly, void *arg)
 {
 	struct gfxredir_repaint_task *task = wl_container_of(arg, task, base);
 
 	if (!freeOnly)
-		weston_compositor_damage_all(task->peer_ctx->rdpBackend->compositor);
+		rdp_id_manager_for_each(&task->peer_ctx->windowId,
+					gfxredir_schedule_dirty_window, NULL);
 	free(task);
 }
 
