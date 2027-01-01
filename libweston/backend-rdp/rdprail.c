@@ -3514,12 +3514,12 @@ rdp_rail_output_repaint(struct weston_output *output,
 			bool retry = false;
 #ifdef HAVE_FREERDP_GFXREDIR_H
 			retry = b->use_gfxredir && iter_data.retryableFailure &&
-				retry_output->graphics_retry_count < 3;
+				peer_ctx->graphics_retry_count < 3;
 #endif
 			if (retry && retry_output->graphics_retry_timer) {
-				unsigned int delay = 100u << retry_output->graphics_retry_count;
+				unsigned int delay = 100u << peer_ctx->graphics_retry_count;
 				if (wl_event_source_timer_update(retry_output->graphics_retry_timer, delay) == 0) {
-					retry_output->graphics_retry_count++;
+					peer_ctx->graphics_retry_count++;
 					retry_output->graphics_retry_armed = true;
 				} else {
 					retry = false;
@@ -3536,7 +3536,7 @@ rdp_rail_output_repaint(struct weston_output *output,
 					retry_output->graphics_retry_armed = true;
 			}
 		} else if (iter_data.isUpdatePending) {
-			retry_output->graphics_retry_count = 0;
+			peer_ctx->graphics_retry_count = 0;
 		}
 		if (!iter_data.updateFailed && iter_data.isUpdatePending &&
 		    b->enable_display_power_by_screenupdate) {
