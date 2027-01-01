@@ -2764,6 +2764,10 @@ gl_renderer_surface_copy_content(struct weston_surface *surface,
 		gl_renderer_flush_damage(surface);
 		/* fall through */
 	case BUFFER_TYPE_EGL:
+		/* Direct-display buffers have no sampleable EGL image. */
+		if (gs->direct_display || !gs->shader || gs->num_textures <= 0 ||
+		    (gs->buffer_type == BUFFER_TYPE_EGL && gs->num_images <= 0))
+			return -1;
 		if (ensure_surface_buffer_is_ready(gr, gs) < 0)
 			return -1;
 		break;
