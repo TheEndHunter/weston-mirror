@@ -2839,8 +2839,15 @@ gl_renderer_surface_copy_content(struct weston_surface *surface,
 			     GL_UNSIGNED_BYTE, target);
 	}
 
+	GLenum readback_error = glGetError();
+
 	glDeleteFramebuffers(1, &fbo);
 	glDeleteTextures(1, &tex);
+
+	if (readback_error != GL_NO_ERROR) {
+		weston_log("%s: GPU readback failed: %#x\n", __func__, readback_error);
+		return -1;
+	}
 
 	return 0;
 }
