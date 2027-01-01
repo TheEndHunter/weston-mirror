@@ -3233,6 +3233,27 @@ Exit:
 	return;
 }
 
+/* A failed EndFrame leaves delivery of all surfaces in the frame uncertain.
+ * Conservatively restore full damage for RDPGFX windows on this output.
+ */
+static void
+rdp_rail_restore_output_damage(void *element, void *data)
+{
+	struct weston_surface *surface = element;
+	struct weston_surface_rail_state *rail_state = surface->backend_state;
+	struct update_window_iter_data *iter_data = data;
+
+	if (!rail_state || rail_state->isCursor || !rail_state->surface_id ||
+	    !(surface->output_mask & (1u << iter_data->output_id)) ||
+	    surface->width_from_buffer <= 0 || surface->height_from_buffer <= 0)
+		return;
+
+	pixman_region32_clear(&rail_state->damage);
+	pixman_region32_union_rect(&rail_state->damage, &rail_state->damage,
+				   0, 0, surface->width_from_buffer,
+				   surface->height_from_buffer);
+}
+
 void
 rdp_rail_output_repaint(struct weston_output *output,
 			pixman_region32_t *damage)
@@ -3279,6 +3300,9 @@ rdp_rail_output_repaint(struct weston_output *output,
 			if (gfx_ctx->EndFrame(gfx_ctx, &endFrame) != CHANNEL_RC_OK) {
 				rdp_debug_error(b, "EndFrame failed for frameId:0x%x\n", endFrame.frameId);
 				iter_data.updateFailed = TRUE;
+				rdp_id_manager_for_each(&peer_ctx->windowId,
+							rdp_rail_restore_output_damage,
+							&iter_data);
 			}
 		}
 		if (iter_data.updateFailed)
