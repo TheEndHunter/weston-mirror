@@ -1197,6 +1197,27 @@ rail_grfx_client_cache_import_offer(RdpgfxServerContext *context,
 	return CHANNEL_RC_OK;
 }
 
+/* Frame IDs wrap modulo 2^32. Only advance within the submitted range. */
+static bool
+rdp_rail_advance_frame_ack(RdpPeerContext *peer_ctx, uint32_t frame_id)
+{
+	uint32_t previous = __atomic_load_n(&peer_ctx->acknowledgedFrameId, __ATOMIC_ACQUIRE);
+
+	for (;;) {
+		uint32_t current = __atomic_load_n(&peer_ctx->currentFrameId, __ATOMIC_ACQUIRE);
+		uint32_t advance = frame_id - previous;
+
+		if (advance == 0)
+			return true;
+		if (advance >= UINT32_C(0x80000000) || advance > (uint32_t)(current - previous))
+			return false;
+		if (__atomic_compare_exchange_n(&peer_ctx->acknowledgedFrameId,
+						&previous, frame_id, false,
+						__ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+			return true;
+	}
+}
+
 static UINT
 rail_grfx_client_frame_acknowledge(RdpgfxServerContext *context,
 				   const RDPGFX_FRAME_ACKNOWLEDGE_PDU *frameAcknowledge)
@@ -1321,7 +1342,8 @@ gfxredir_client_present_buffer_ack(GfxRedirServerContext *context,
 		rail_state = surface->backend_state;
 		if (rail_state && __atomic_load_n(&rail_state->isUpdatePending, __ATOMIC_ACQUIRE) &&
 		    rail_state->pendingPresentId == (uint32_t)presentAck->presentId) {
-			__atomic_store_n(&peer_ctx->acknowledgedFrameId, (uint32_t)presentAck->presentId, __ATOMIC_RELEASE);
+			/* Older valid per-window acknowledgements still release that window. */
+			rdp_rail_advance_frame_ack(peer_ctx, (uint32_t)presentAck->presentId);
 			__atomic_store_n(&rail_state->isUpdatePending, false, __ATOMIC_RELEASE);
 		} else {
 			rdp_debug_error(b, "Client: PresentBufferAck: no matching pending window update\n");
