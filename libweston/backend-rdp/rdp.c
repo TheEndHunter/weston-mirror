@@ -293,6 +293,17 @@ rdp_output_start_repaint_loop(struct weston_output *output)
 }
 
 static int
+rdp_graphics_retry_handler(void *data)
+{
+	struct rdp_output *output = data;
+	struct rdp_backend *b = to_rdp_backend(output->base.compositor);
+
+	if (output->base.enabled && b->rdp_peer)
+		weston_output_schedule_repaint(&output->base);
+	return 0;
+}
+
+static int
 rdp_output_repaint(struct weston_output *output_base, pixman_region32_t *damage,
 		   void *repaint_data)
 {
@@ -507,6 +518,8 @@ rdp_output_enable(struct weston_output *base)
 
 	loop = wl_display_get_event_loop(b->compositor->wl_display);
 	output->finish_frame_timer = wl_event_loop_add_timer(loop, finish_frame_handler, output);
+	output->graphics_retry_timer = wl_event_loop_add_timer(loop, rdp_graphics_retry_handler, output);
+	output->graphics_retry_count = 0;
 
 	return 0;
 }
@@ -525,6 +538,11 @@ rdp_output_disable(struct weston_output *base)
 		output->shadow_surface = NULL;
 	}
 
+	if (output->graphics_retry_timer) {
+		wl_event_source_remove(output->graphics_retry_timer);
+		output->graphics_retry_timer = NULL;
+	}
+	output->graphics_retry_count = 0;
 	wl_event_source_remove(output->finish_frame_timer);
 
 	return 0;
