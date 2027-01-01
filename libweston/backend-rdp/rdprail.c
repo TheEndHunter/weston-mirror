@@ -2584,6 +2584,7 @@ rdp_rail_update_window(struct weston_surface *surface,
 
 							if (redir_ctx->OpenPool(redir_ctx, &open_pool) == 0) {
 								uint32_t new_buffer_id = 0;
+								rail_state->pool_id = new_pool_id;
 
 								if (rdp_id_manager_allocate_id(&peer_ctx->bufferId, (void *)surface, &new_buffer_id)) {
 									GFXREDIR_CREATE_BUFFER_PDU create_buffer = {};
@@ -2598,11 +2599,14 @@ rdp_rail_update_window(struct weston_surface *surface,
 									if (redir_ctx->CreateBuffer(redir_ctx, &create_buffer) == 0) {
 										rail_state->surfaceBuffer = rail_state->shared_memory.addr;
 										rail_state->buffer_id = create_buffer.bufferId;
-										rail_state->pool_id = open_pool.poolId;
-										rail_state->bufferWidth = copy_buffer_width;
+																				rail_state->bufferWidth = copy_buffer_width;
 										rail_state->bufferHeight = copy_buffer_height;
+									} else {
+										rdp_id_manager_free_id(&peer_ctx->bufferId, new_buffer_id);
 									}
 								}
+							} else {
+								rdp_id_manager_free_id(&peer_ctx->poolId, new_pool_id);
 							}
 						}
 						/* if failed, clean up */
