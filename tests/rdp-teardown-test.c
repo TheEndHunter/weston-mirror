@@ -109,3 +109,29 @@ ZUC_TEST(rdp_teardown, local_vsock_negotiation)
 	free(backend.server_key_content);
 }
 #endif
+
+#include "../libweston/pixman-copy-validation.h"
+
+ZUC_TEST(rdp_teardown, incomplete_peer_context)
+{
+	freerdp_peer peer = { 0 };
+	RdpPeerContext context = { 0 };
+
+	/* ContextFree can run before Weston has installed its backend. */
+	rdp_peer_context_free(&peer, &context);
+	rdp_peer_context_free(&peer, NULL);
+}
+
+ZUC_TEST(rdp_teardown, pixman_readback_target)
+{
+	uint32_t buffer[16] = { 0 };
+
+	ZUC_ASSERT_TRUE(pixman_copy_target_valid(buffer, sizeof(buffer), 16, 4, 4));
+	ZUC_ASSERT_FALSE(pixman_copy_target_valid(buffer, sizeof(buffer), 12, 4, 4));
+	ZUC_ASSERT_FALSE(pixman_copy_target_valid(buffer, sizeof(buffer), 17, 4, 4));
+	ZUC_ASSERT_FALSE(pixman_copy_target_valid(buffer, sizeof(buffer)-1, 16, 4, 4));
+	ZUC_ASSERT_FALSE(pixman_copy_target_valid(buffer, SIZE_MAX, (size_t)INT_MAX+1, 4, 4));
+	ZUC_ASSERT_FALSE(pixman_copy_target_valid((char *)buffer+1, sizeof(buffer)-1, 16, 4, 3));
+	ZUC_ASSERT_FALSE(pixman_copy_target_valid(NULL, sizeof(buffer), 16, 4, 4));
+	ZUC_ASSERT_FALSE(pixman_copy_target_valid(buffer, sizeof(buffer), 16, 4, 0));
+}

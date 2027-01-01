@@ -27,6 +27,7 @@
 
 #include <assert.h>
 #include <stdint.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
@@ -831,8 +832,10 @@ rdp_peer_context_new(freerdp_peer* client, RdpPeerContext* context)
 
 out_error_stream:
 	nsc_context_free(context->nsc_context);
+	context->nsc_context = NULL;
 out_error_nsc:
 	rfx_context_free(context->rfx_context);
+	context->rfx_context = NULL;
 	return FALSE;
 }
 
@@ -847,6 +850,9 @@ rdp_peer_context_free(freerdp_peer* client, RdpPeerContext* context)
 		return;
 
 	b = context->rdpBackend;
+	/* FreeRDP can invoke ContextFree before ContextNew has completed. */
+	if (!b)
+		goto free_codecs;
 	settings = client->context->settings;
 
 	/* While RDP client is disconnected, keep compositor sleep state */
@@ -904,9 +910,13 @@ rdp_peer_context_free(freerdp_peer* client, RdpPeerContext* context)
 		context->item.flags &= ~RDP_PEER_ACTIVATED;
 	}
 
-	Stream_Free(context->encode_stream, TRUE);
-	nsc_context_free(context->nsc_context);
-	rfx_context_free(context->rfx_context);
+free_codecs:
+	if (context->encode_stream)
+		Stream_Free(context->encode_stream, TRUE);
+	if (context->nsc_context)
+		nsc_context_free(context->nsc_context);
+	if (context->rfx_context)
+		rfx_context_free(context->rfx_context);
 	free(context->rfx_rects);
 }
 
@@ -2010,7 +2020,10 @@ rdp_peer_init(freerdp_peer *client, struct rdp_backend *b)
 	client->ContextSize = sizeof(RdpPeerContext);
 	client->ContextNew = (psPeerContextNew)rdp_peer_context_new;
 	client->ContextFree = (psPeerContextFree)rdp_peer_context_free;
-	freerdp_peer_context_new(client);
+	if (!freerdp_peer_context_new(client)) {
+		rdp_debug_error(b, "could not allocate RDP peer context\n");
+		return -1;
+	}
 
 	peerCtx = (RdpPeerContext *) client->context;
 	peerCtx->rdpBackend = b;
@@ -2090,8 +2103,8 @@ rdp_peer_init(freerdp_peer *client, struct rdp_backend *b)
 	input->UnicodeKeyboardEvent = xf_input_unicode_keyboard_event;
 
 	handle_count = client->GetEventHandles(client, handles, MAX_FREERDP_FDS);
-	if (!handle_count) {
-		rdp_debug_error(b, "unable to retrieve client handles\n");
+	if (handle_count <= 0 || handle_count > MAX_FREERDP_FDS) {
+		rdp_debug_error(b, "invalid client handle count: %d\n", handle_count);
 		goto error_initialize;
 	}
 
@@ -2106,10 +2119,16 @@ rdp_peer_init(freerdp_peer *client, struct rdp_backend *b)
 
 	loop = wl_display_get_event_loop(b->compositor->wl_display);
 	for (i = 0; i < handle_count; i++) {
+		if (!handles[i] || handles[i] == INVALID_HANDLE_VALUE)
+			goto error_dispatch_initialize;
 		fd = GetEventFileDescriptor(handles[i]);
-
-		peerCtx->events[i] = wl_event_loop_add_fd(loop, fd, WL_EVENT_READABLE,
-				rdp_client_activity, client);
+		if (fd >= 0)
+			peerCtx->events[i] = wl_event_loop_add_fd(loop, fd,
+				WL_EVENT_READABLE, rdp_client_activity, client);
+		if (!peerCtx->events[i]) {
+			rdp_debug_error(b, "failed to register RDP client handle %d\n", i);
+			goto error_dispatch_initialize;
+		}
 	}
 	for ( ; i < (int)ARRAY_LENGTH(peerCtx->events); i++)
 		peerCtx->events[i] = 0;
@@ -2146,7 +2165,10 @@ error_dispatch_initialize:
 	}
 
 error_initialize:
-	client->Close(client);
+	/* The peer was not published and has no fully initialized RAIL state.
+	 * Release its context here; the listener owns the peer itself. */
+	peerCtx->rdpBackend = NULL;
+	freerdp_peer_context_free(client);
 	return -1;
 }
 
@@ -2473,10 +2495,21 @@ rdp_backend_create(struct weston_compositor *compositor,
 			goto err_output;
 		}
 
-		fd = strtoul(fd_str, &fd_tail, 10);
-		if (errno != 0 || fd_tail == fd_str || *fd_tail != '\0'
-			|| rdp_peer_init(freerdp_peer_new(fd), b))
+		freerdp_peer *client;
+		unsigned long parsed_fd;
+
+		errno = 0;
+		parsed_fd = strtoul(fd_str, &fd_tail, 10);
+		if (errno != 0 || fd_tail == fd_str || *fd_tail != '\0' || parsed_fd > INT_MAX)
 			goto err_output;
+		fd = (int)parsed_fd;
+		client = freerdp_peer_new(fd);
+		if (!client)
+			goto err_output;
+		if (rdp_peer_init(client, b)) {
+			freerdp_peer_free(client);
+			goto err_output;
+		}
 	}
 
 	ret = weston_plugin_api_register(compositor, WESTON_RDP_OUTPUT_API_NAME,

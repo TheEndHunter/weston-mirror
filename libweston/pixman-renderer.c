@@ -33,6 +33,7 @@
 #include <assert.h>
 
 #include "pixman-renderer.h"
+#include "pixman-copy-validation.h"
 #include "shared/helpers.h"
 
 #include <linux/input.h>
@@ -800,7 +801,7 @@ pixman_renderer_surface_get_content_size(struct weston_surface *surface,
 {
 	struct pixman_surface_state *ps = get_surface_state(surface);
 
-	if (ps->image) {
+	if (ps && ps->image) {
 		*width = pixman_image_get_width(ps->image);
 		*height = pixman_image_get_height(ps->image);
 	} else {
@@ -824,11 +825,15 @@ pixman_renderer_surface_copy_content(struct weston_surface *surface,
 	double scale_x;
 	double scale_y;
 
-	if (!ps->image)
+	if (!ps || !ps->image ||
+	    !pixman_copy_target_valid(target, size, target_stride,
+				      target_width, target_height))
 		return -1;
 
 	out_buf = pixman_image_create_bits(format, target_width, target_height,
-					   target, target_stride);
+					   target, (int)target_stride);
+	if (!out_buf)
+		return -1;
 
 	scale_x = (double)src_width / target_width;
 	scale_y = (double)src_height / target_height;
@@ -847,7 +852,14 @@ pixman_renderer_surface_copy_content(struct weston_surface *surface,
 					    pixman_double_to_fixed(scale_x),
 					    pixman_double_to_fixed(scale_y));
 	}
-	pixman_image_set_transform(ps->image, &transform);
+	if (!pixman_image_set_transform(ps->image, &transform)) {
+		pixman_image_unref(out_buf);
+		return -1;
+	}
+	/* RAIL readback also samples client-owned SHM; use the same SIGBUS
+	 * protection as ordinary output repaint. */
+	if (ps->buffer_ref.buffer)
+		wl_shm_buffer_begin_access(ps->buffer_ref.buffer->shm_buffer);
 	pixman_image_composite32(PIXMAN_OP_SRC,
 				 ps->image,    /* src */
 				 NULL,         /* mask */
@@ -856,6 +868,8 @@ pixman_renderer_surface_copy_content(struct weston_surface *surface,
 				 0, 0,         /* mask_x, mask_y */
 				 0, 0,         /* dest_x, dest_y */
 				 target_width, target_height);
+	if (ps->buffer_ref.buffer)
+		wl_shm_buffer_end_access(ps->buffer_ref.buffer->shm_buffer);
 	pixman_image_set_transform(ps->image, NULL);
 	pixman_image_unref(out_buf);
 

@@ -431,8 +431,9 @@ rdp_initialize_dispatch_task_event_source(RdpPeerContext *peerCtx)
 	struct rdp_backend *b = peerCtx->rdpBackend;
 	struct wl_event_loop *loop;
 
-	if (pthread_mutex_init(&peerCtx->loop_task_list_mutex, NULL) == -1) {
-		rdp_debug_error(b, "%s: pthread_mutex_init failed. %s\n", __func__, strerror(errno));
+	int ret = pthread_mutex_init(&peerCtx->loop_task_list_mutex, NULL);
+	if (ret != 0) {
+		rdp_debug_error(b, "%s: pthread_mutex_init failed. %s\n", __func__, strerror(ret));
 		goto error_mutex;
 	}
 
