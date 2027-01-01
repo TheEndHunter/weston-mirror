@@ -351,7 +351,7 @@ free_app_entry(void *arg)
 	}
 }
 
-static void
+static bool
 send_app_entry(struct desktop_shell *shell, char *key, struct app_entry *entry,
 		bool newApp, bool deleteApp, bool deleteProvider, bool in_sync, bool sync_start, bool sync_end)
 {
@@ -359,7 +359,7 @@ send_app_entry(struct desktop_shell *shell, char *key, struct app_entry *entry,
 	struct weston_rdprail_app_list_data app_list_data = {};
 
 	if (!shell->rdprail_api->notify_app_list)
-		return;
+		return false;
 
 	app_list_data.newAppId = newApp;
 	app_list_data.deleteAppId = deleteApp;
@@ -409,10 +409,13 @@ send_app_entry(struct desktop_shell *shell, char *key, struct app_entry *entry,
 						 context->default_overlay_icon);
 	}
 
-	shell->rdprail_api->notify_app_list(shell->rdp_backend, &app_list_data);
+	bool sent = shell->rdprail_api->notify_app_list(shell->rdp_backend, &app_list_data);
 
 	if (app_list_data.appIcon)
 		pixman_image_unref(app_list_data.appIcon);
+	if (!sent)
+		shell_rdp_debug_error(shell, "send_app_entry: notification failed\n");
+	return sent;
 }
 
 static void
@@ -785,7 +788,7 @@ app_list_update_all(struct desktop_shell *shell, char *app_list_folder[])
 	}
 }
 
-static void
+static bool
 app_list_start_rdp_notify(struct desktop_shell *shell, char *app_list_folder[])
 {
 	struct app_list_context *context = (struct app_list_context *)shell->app_list_context;
@@ -795,7 +798,7 @@ app_list_start_rdp_notify(struct desktop_shell *shell, char *app_list_folder[])
 	int num_keys;
 
 	if (!shell->rdprail_api->notify_app_list)
-		return;
+		return false;
 
 	if (strcmp(context->lang_info.currentClientLanguageId,
 			context->lang_info.requestedClientLanguageId) != 0) {
@@ -811,16 +814,19 @@ app_list_start_rdp_notify(struct desktop_shell *shell, char *app_list_folder[])
 	keys = NULL;
 	num_keys = HashTable_GetKeys(context->table, (ULONG_PTR**)&keys);
 	if (num_keys < 0)
-		return;
+		return false;
 
 	cur = keys;
 	for (int i = 0; i < num_keys; i++, cur++) {
 		entry = (struct app_entry *)HashTable_GetItemValue(context->table, (void *)*cur);
-		if (entry)
-			send_app_entry(shell, *cur, entry, true, false, false, true, (i == 0), (i+1 == num_keys));
+		if (!entry || !send_app_entry(shell, *cur, entry, true, false, false, true, (i == 0), (i+1 == num_keys))) {
+			free(keys);
+			return false;
+		}
 	}
 
 	free(keys);
+	return true;
 }
 
 static void
@@ -1105,8 +1111,7 @@ app_list_monitor_thread(LPVOID arg)
 			shell_rdp_debug(shell, "app_list_monitor_thread: startRdpNotifyEvent is signalled. %d - %s\n",
 				context->isRdpNotifyStarted, context->lang_info.requestedClientLanguageId);
 			if (!context->isRdpNotifyStarted) {
-				app_list_start_rdp_notify(shell, app_list_folder);
-				context->isRdpNotifyStarted = true;
+				context->isRdpNotifyStarted = app_list_start_rdp_notify(shell, app_list_folder);
 			}
 			continue;
 		}
