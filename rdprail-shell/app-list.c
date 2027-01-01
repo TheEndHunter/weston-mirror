@@ -956,6 +956,7 @@ app_list_monitor_thread(LPVOID arg)
 	UINT error = 0;
 	DWORD status = 0;
 	DWORD num_events = 0;
+	unsigned int sync_retries = 0;
 	int num_watch = 0;
 	HANDLE events[NUM_CONTROL_EVENT + ARRAY_LENGTH(app_list_folder)] = {};
 	struct inotify_event *event;
@@ -1085,7 +1086,7 @@ app_list_monitor_thread(LPVOID arg)
 	/* now loop as changes are made or stop event is signaled */
 	while (TRUE) {
 		status = WaitForMultipleObjects(num_events, events, FALSE,
-			context->icon_retry_count ? EVENT_TIMEOUT_MS : INFINITE);
+			(context->icon_retry_count || sync_retries) ? EVENT_TIMEOUT_MS : INFINITE);
 		if (status == WAIT_FAILED) {
 			error = GetLastError();
 			break;
@@ -1093,7 +1094,16 @@ app_list_monitor_thread(LPVOID arg)
 
 		/* Timeout is not an index into the event array. */
 		if (status == WAIT_TIMEOUT) {
-			retry_find_icon_file(shell);
+			if (sync_retries) {
+				sync_retries--;
+				context->isRdpNotifyStarted = app_list_start_rdp_notify(shell, app_list_folder);
+				if (context->isRdpNotifyStarted)
+					sync_retries = 0;
+				else if (!sync_retries)
+					shell_rdp_debug_error(shell, "application list synchronization retries exhausted\n");
+			}
+			if (context->icon_retry_count)
+				retry_find_icon_file(shell);
 			continue;
 		}
 
@@ -1119,6 +1129,7 @@ app_list_monitor_thread(LPVOID arg)
 				context->isRdpNotifyStarted, context->lang_info.requestedClientLanguageId);
 			if (!context->isRdpNotifyStarted) {
 				context->isRdpNotifyStarted = app_list_start_rdp_notify(shell, app_list_folder);
+				sync_retries = context->isRdpNotifyStarted ? 0 : 3;
 			}
 			continue;
 		}
@@ -1126,6 +1137,7 @@ app_list_monitor_thread(LPVOID arg)
 		/* Stop RDP notify event */
 		if (status == WAIT_OBJECT_0 + 2) {
 			shell_rdp_debug(shell, "app_list_monitor_thread: stopRdpNotifyEvent is signalled. %d\n", context->isRdpNotifyStarted);
+			sync_retries = 0;
 			if (context->isRdpNotifyStarted) {
 				app_list_stop_rdp_notify(shell);
 				context->isRdpNotifyStarted = false;
