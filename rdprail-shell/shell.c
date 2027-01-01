@@ -4797,7 +4797,7 @@ shell_backend_get_app_id(void *shell_context, struct weston_surface *surface, ch
 	if (api && api->is_xwayland_surface(surface)) {
 		class_name = api->get_class_name(surface);
 		if (class_name) {
-			strncpy(app_id, class_name, app_id_size);
+			snprintf(app_id, app_id_size, "%s", class_name);
 			free(class_name);
 			/* app_id is from Xwayland */
 			is_wayland = false;
@@ -4807,7 +4807,7 @@ shell_backend_get_app_id(void *shell_context, struct weston_surface *surface, ch
 	if (app_id[0] == '\0') {
 		id = weston_desktop_surface_get_app_id(desktop_surface);
 		if (id) 
-			strncpy(app_id, id, app_id_size);
+			snprintf(app_id, app_id_size, "%s", id);
 	}
 
 	/* obtain pid for execuable path */
@@ -4815,6 +4815,8 @@ shell_backend_get_app_id(void *shell_context, struct weston_surface *surface, ch
 	/* find image name via user-distro for Xwayland */
 	if (pid > 0)
 		app_list_find_image_name(shell, pid, image_name, image_name_size, is_wayland);
+
+		image_name[image_name_size - 1] = '\0';
 
 	/* if app_id is not obtained but image name, use image name (only name) as app_id. */
 	/* NOTE: image name is Windows's style path, so separator is '\\', not '/'. */
@@ -4824,10 +4826,14 @@ shell_backend_get_app_id(void *shell_context, struct weston_surface *surface, ch
 			p++;
 		else
 			p = image_name;
-		strncpy(app_id, p, app_id_size);
+		snprintf(app_id, app_id_size, "%s", p);
 	} else if (app_id[0] != '\0' && image_name[0] == '\0') {
-		strncpy(image_name, app_id, image_name_size);
+		snprintf(image_name, image_name_size, "%s", app_id);
 	}
+
+	/* Client-controlled IDs must remain terminated even when truncated. */
+	app_id[app_id_size - 1] = '\0';
+	image_name[image_name_size - 1] = '\0';
 
 	shell_rdp_debug_verbose(shell, "shell_backend_get_app_id: 0x%p: pid:%d, app_id:%s, windowId:0x%x, image_name:%s\n",
 		surface, pid, app_id, rail_state->window_id, image_name);
