@@ -239,6 +239,9 @@ struct weston_surface_rail_state {
 	uint32_t parent_window_id;
 	bool isCursor;
 	bool isWindowCreated;
+	/* Owned by this remote window, never by the longer-lived wl_surface. */
+	char *associated_app_id;
+	bool app_id_dirty;
 	bool isWindowSnapped;
 	uint32_t showState_requested;
 	uint32_t showState;

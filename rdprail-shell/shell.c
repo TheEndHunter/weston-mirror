@@ -173,10 +173,6 @@ struct shell_surface {
 		bool is_icon_set;
 	} icon;
 
-	struct {
-		bool is_window_app_id_associated;
-	} app_id;
-
 	struct wl_listener metadata_listener;
 };
 
@@ -2375,8 +2371,11 @@ handle_metadata_change(struct wl_listener *listener, void *data)
 		(struct weston_surface_rail_state *)surface->backend_state;
 
 	/* invalidate get_label, this force update title at next update */
-	if (rail_state)
+	if (rail_state) {
 		rail_state->get_label = NULL;
+		rail_state->app_id_dirty = true;
+		weston_compositor_schedule_repaint(surface->compositor);
+	}
 }
 
 static void
@@ -4815,7 +4814,7 @@ shell_backend_get_app_id(void *shell_context, struct weston_surface *surface, ch
 	if (pid > 0)
 		app_list_find_image_name(shell, pid, image_name, image_name_size, is_wayland);
 
-		image_name[image_name_size - 1] = '\0';
+	image_name[image_name_size - 1] = '\0';
 
 	/* if app_id is not obtained but image name, use image name (only name) as app_id. */
 	/* NOTE: image name is Windows's style path, so separator is '\\', not '/'. */
@@ -4837,18 +4836,22 @@ shell_backend_get_app_id(void *shell_context, struct weston_surface *surface, ch
 	shell_rdp_debug_verbose(shell, "shell_backend_get_app_id: 0x%p: pid:%d, app_id:%s, windowId:0x%x, image_name:%s\n",
 		surface, pid, app_id, rail_state->window_id, image_name);
 
-	/* obtain window icon for app */
+	/* A title notification may leave the identity unchanged. */
+	if (rail_state->associated_app_id &&
+	    strcmp(rail_state->associated_app_id, app_id) != 0) {
+		free(rail_state->associated_app_id);
+		rail_state->associated_app_id = NULL;
+		shsurf->icon.is_icon_set = false;
+	}
 	if (!shsurf->icon.is_icon_set) {
-		/* TODO hook to meta data change notification */
 		shell_surface_set_window_icon(desktop_surface, 0, 0, 0, NULL, NULL);
 		shsurf->icon.is_icon_set = true;
 	}
 
-	/* associate window and app_id at client side */
-	if (!shsurf->app_id.is_window_app_id_associated && app_id[0] != '\0') {
-		app_list_associate_window_app_id(shsurf->shell, pid, app_id, rail_state->window_id);
-		shsurf->app_id.is_window_app_id_associated = true;
-	}
+	if (rail_state->isWindowCreated && !rail_state->associated_app_id &&
+	    app_id[0] && app_list_associate_window_app_id(shell, pid, app_id,
+							 rail_state->window_id))
+		rail_state->associated_app_id = strdup(app_id);
 
 	return pid;
 }

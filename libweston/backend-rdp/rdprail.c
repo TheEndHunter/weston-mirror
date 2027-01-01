@@ -108,6 +108,20 @@ struct rdp_rail_dispatch_data {
 
 #ifdef HAVE_FREERDP_RDPAPPLIST_H
 static void
+invalidate_window_identity(void *element, void *data)
+{
+	struct weston_surface *surface = element;
+	struct weston_surface_rail_state *state = surface->backend_state;
+
+	if (!state || !state->isWindowCreated || state->isCursor)
+		return;
+	free(state->associated_app_id);
+	state->associated_app_id = NULL;
+	state->app_id_dirty = true;
+	weston_compositor_schedule_repaint(surface->compositor);
+}
+
+static void
 applist_client_Caps_callback(bool freeOnly, void *arg)
 {
 	struct rdp_rail_dispatch_data *data = wl_container_of(arg, data, task_base);
@@ -133,6 +147,9 @@ applist_client_Caps_callback(bool freeOnly, void *arg)
 
 	peer_ctx->isAppListEnabled = api->start_app_list_update(b->rdprail_shell_context,
 								client_language_id);
+	if (peer_ctx->isAppListEnabled)
+		rdp_id_manager_for_each(&peer_ctx->windowId,
+					invalidate_window_identity, NULL);
 
 free:
 	free(data);
@@ -731,7 +748,14 @@ static bool
 rail_copy_appid(const char *src, WCHAR *dst, size_t capacity)
 {
 #if FREERDP_VERSION_MAJOR >= 3
-	return ConvertUtf8ToWChar(src, dst, capacity) >= 0;
+	/* WinPR reports UTF-16 units excluding the terminator. */
+	SSIZE_T units = ConvertUtf8ToWChar(src, NULL, 0);
+	if (units < 0 || (size_t)units >= capacity)
+		return false;
+	if (ConvertUtf8ToWChar(src, dst, capacity) != units)
+		return false;
+	dst[units] = 0;
+	return true;
 #else
 	return MultiByteToWideChar(CP_UTF8, 0, src, -1, dst, (int)capacity) > 0;
 #endif
@@ -1840,6 +1864,7 @@ rdp_rail_create_window(struct wl_listener *listener, void *data)
 	rail_state->window_margin_right = window_margin_right;
 	rail_state->window_margin_bottom = window_margin_bottom;
 	rail_state->isWindowCreated = TRUE;
+	rail_state->app_id_dirty = true;
 	rail_state->get_label = (void *)-1; /* label to be re-checked at update. */
 	rail_state->taskbarButton = window_state_order.TaskbarButton;
 	assert(window_state_order.showState == WINDOW_HIDE);
@@ -2026,6 +2051,7 @@ rdp_rail_destroy_window(struct wl_listener *listener, void *data)
 	}
 
 Exit:
+	free(rail_state->associated_app_id);
 	free(rail_state);
 	surface->backend_state = NULL;
 
@@ -2148,6 +2174,19 @@ rdp_rail_update_window(struct weston_surface *surface,
 	window_id = rail_state->window_id;
 	if (!window_id)
 		return 0;
+
+#ifdef HAVE_FREERDP_RDPAPPLIST_H
+	/* Caps and window creation can arrive in either order. Do not wait
+	 * for another ClientGetAppidReq after a peer reconnect. */
+	if (rail_state->app_id_dirty && rail_state->isWindowCreated &&
+	    peer_ctx->isAppListEnabled && api && api->get_window_app_id) {
+		char id[520] = {}, image[520] = {};
+
+		rail_state->app_id_dirty = false;
+		api->get_window_app_id(b->rdprail_shell_context, surface,
+				       id, sizeof id, image, sizeof image);
+	}
+#endif
 
 	if (surface->role_name != NULL) {
 		if (!rail_state->parent_surface) {
