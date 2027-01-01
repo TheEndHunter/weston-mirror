@@ -246,6 +246,7 @@ struct weston_surface_rail_state {
 	bool forceUpdateWindowState;
 	bool error;
 	bool isUpdatePending;
+	uint32_t pendingPresentId;
 	bool isFirstUpdateDone;
 	void *get_label;
 	int taskbarButton;
