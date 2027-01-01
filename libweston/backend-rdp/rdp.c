@@ -684,6 +684,8 @@ rdp_destroy(struct weston_compositor *ec)
 	free(b->persistent_rail_seat);
 	free(b->server_cert);
 	free(b->server_key);
+	free(b->server_cert_content);
+	free(b->server_key_content);
 	free(b->rdp_key);
 	free(b);
 }
@@ -1844,29 +1846,11 @@ is_tls_enabled(struct rdp_backend *b)
 	return (b->server_cert && b->server_key) || using_session_tls(b);
 }
 
-static int
-rdp_peer_init(freerdp_peer *client, struct rdp_backend *b)
+static bool
+rdp_configure_peer_security(struct rdp_backend *b, rdpSettings *settings)
 {
-	int i, fd;
-	int handle_count = 0;
-	HANDLE handles[MAX_FREERDP_FDS + 1]; /* +1 for virtual channel */
-	struct wl_event_loop *loop;
-	rdpSettings	*settings;
-	rdpInput *input;
-	RdpPeerContext *peerCtx;
-
-	client->ContextSize = sizeof(RdpPeerContext);
-	client->ContextNew = (psPeerContextNew)rdp_peer_context_new;
-	client->ContextFree = (psPeerContextFree)rdp_peer_context_free;
-	freerdp_peer_context_new(client);
-
-	peerCtx = (RdpPeerContext *) client->context;
-	peerCtx->rdpBackend = b;
-
-	settings = client->context->settings;
-	/* configure security settings */
 #if FREERDP_VERSION_MAJOR >= 3
-	/* The legacy "rdp4" key path is gone in FreeRDP 3.x; only TLS is supported. */
+	/* FreeRDP 3 consumes a parsed server identity before negotiation. */
 	if (is_tls_enabled(b)) {
 		rdpPrivateKey *key = NULL;
 		rdpCertificate *cert = NULL;
@@ -1881,14 +1865,17 @@ rdp_peer_init(freerdp_peer *client, struct rdp_backend *b)
 			rdp_debug_error(b, "failed to load RDP server TLS cert/key\n");
 			freerdp_key_free(key);
 			freerdp_certificate_free(cert);
-			goto error_initialize;
+			return false;
 		}
-		if (!freerdp_settings_set_pointer_len(settings, FreeRDP_RdpServerRsaKey, key, 1) ||
-		    !freerdp_settings_set_pointer_len(settings, FreeRDP_RdpServerCertificate, cert, 1)) {
-			rdp_debug_error(b, "failed to apply RDP server PEM cert/key\n");
+		/* Each successful setter transfers ownership to settings. */
+		if (!freerdp_settings_set_pointer_len(settings, FreeRDP_RdpServerRsaKey, key, 1)) {
 			freerdp_key_free(key);
 			freerdp_certificate_free(cert);
-			goto error_initialize;
+			return false;
+		}
+		if (!freerdp_settings_set_pointer_len(settings, FreeRDP_RdpServerCertificate, cert, 1)) {
+			freerdp_certificate_free(cert);
+			return false;
 		}
 	} else {
 		freerdp_settings_set_bool(settings, FreeRDP_TlsSecurity, FALSE);
@@ -1910,6 +1897,34 @@ rdp_peer_init(freerdp_peer *client, struct rdp_backend *b)
 	}
 	(void)freerdp_settings_set_bool(settings, FreeRDP_NlaSecurity, FALSE);
 #endif
+
+	return true;
+}
+
+static int
+rdp_peer_init(freerdp_peer *client, struct rdp_backend *b)
+{
+	int i, fd;
+	int handle_count = 0;
+	HANDLE handles[MAX_FREERDP_FDS + 1]; /* +1 for virtual channel */
+	struct wl_event_loop *loop;
+	rdpSettings	*settings;
+	rdpInput *input;
+	RdpPeerContext *peerCtx;
+
+	client->ContextSize = sizeof(RdpPeerContext);
+	client->ContextNew = (psPeerContextNew)rdp_peer_context_new;
+	client->ContextFree = (psPeerContextFree)rdp_peer_context_free;
+	freerdp_peer_context_new(client);
+
+	peerCtx = (RdpPeerContext *) client->context;
+	peerCtx->rdpBackend = b;
+
+	settings = client->context->settings;
+	if (!rdp_configure_peer_security(b, settings)) {
+		rdp_debug_error(b, "failed to configure RDP server credentials\n");
+		goto error_initialize;
+	}
 
 	if (!client->Initialize(client)) {
 		rdp_debug_error(b, "peer initialization failed\n");
@@ -2054,76 +2069,88 @@ rdp_incoming_peer(freerdp_listener *instance, freerdp_peer *client)
 }
 
 #if HAVE_OPENSSL
-static void
+static bool
 rdp_generate_session_tls(struct rdp_backend *b)
 {
-	EVP_PKEY *pkey;
-	BIGNUM *rsa_bn;
-	RSA *rsa;
-	BIO *bio, *bio_x509;
-	BUF_MEM *mem, *mem_x509;
-	X509 *x509;
-	long serial = 0;
-	ASN1_TIME *before, *after;
+	EVP_PKEY_CTX *keys = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, NULL);
+	EVP_PKEY *key = NULL;
+	X509 *cert = X509_new();
+	X509_EXTENSION *usage = NULL;
+	BIO *pem = BIO_new(BIO_s_mem());
+	unsigned char serial[16];
+	BIGNUM *number = NULL;
 	X509_NAME *name;
-	X509V3_CTX ctx;
-	X509_EXTENSION *ext;
-	const EVP_MD *md;
-	const char session_name[] = "weston";
+	char *data, *key_pem = NULL;
+	long size;
+	bool ok = false;
 
-	pkey = EVP_PKEY_new();
-	assert(pkey != NULL);
-	rsa_bn = BN_new();
-	assert(rsa_bn != NULL);
-	rsa = RSA_new();
-	assert(rsa != NULL);
-	BN_set_word(rsa_bn, RSA_F4);
-	assert(RSA_generate_key_ex(rsa, 2048, rsa_bn, NULL) == 1);
-	BN_clear_free(rsa_bn);
-	EVP_PKEY_assign_RSA(pkey, rsa);
+	/* FreeRDP checks for an RSA-2048 public key during peer initialization.
+	 * Generation and serialization must also run with NDEBUG defined. */
+	if (!keys || !cert || !pem ||
+	    EVP_PKEY_keygen_init(keys) <= 0 ||
+	    EVP_PKEY_CTX_set_rsa_keygen_bits(keys, 2048) <= 0 ||
+	    EVP_PKEY_keygen(keys, &key) <= 0 ||
+	    RAND_bytes(serial, sizeof(serial)) != 1)
+		goto out;
 
-	bio = BIO_new(BIO_s_mem());
-	assert(bio != NULL);
-	assert(PEM_write_bio_PrivateKey(bio, pkey, NULL, NULL, 0, NULL, NULL) == 1);
-	BIO_get_mem_ptr(bio, &mem);
-	b->server_key_content = (char *)calloc(mem->length+1, 1);
-	memcpy(b->server_key_content, mem->data, mem->length);
-	BIO_free_all(bio);
+	number = BN_bin2bn(serial, sizeof(serial), NULL);
+	name = X509_get_subject_name(cert);
+	usage = X509V3_EXT_conf_nid(NULL, NULL, NID_ext_key_usage, "serverAuth");
+	if (!number || BN_is_zero(number) || !name || !usage ||
+	    !X509_set_version(cert, 2) ||
+	    !BN_to_ASN1_INTEGER(number, X509_get_serialNumber(cert)) ||
+	    !X509_gmtime_adj(X509_getm_notBefore(cert), 0) ||
+	    !X509_gmtime_adj(X509_getm_notAfter(cert), 60) ||
+	    !X509_set_pubkey(cert, key) ||
+	    !X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_UTF8,
+					(const unsigned char *)"weston", -1, -1, 0) ||
+	    !X509_set_issuer_name(cert, name) ||
+	    !X509_add_ext(cert, usage, -1) ||
+	    X509_sign(cert, key, EVP_sha256()) <= 0 ||
+	    !PEM_write_bio_PrivateKey(pem, key, NULL, NULL, 0, NULL, NULL))
+		goto out;
 
-	x509 = X509_new();
-	X509_set_version(x509, 2);
-	RAND_bytes((unsigned char *)&serial, sizeof(serial));
-	ASN1_INTEGER_set(X509_get_serialNumber(x509), serial);
-	before = X509_getm_notBefore(x509);
-	X509_gmtime_adj(before, 0);
-	after = X509_getm_notAfter(x509);
-	X509_gmtime_adj(after, 60);    /* good for a minute */
-	X509_set_pubkey(x509, pkey);
-	name = X509_get_subject_name(x509);
-	X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_UTF8, session_name, sizeof(session_name)-1, -1, 0);
-	X509_set_issuer_name(x509, name);
-	X509V3_set_ctx_nodb(&ctx);
-	X509V3_set_ctx(&ctx, x509, x509, NULL, NULL, 0);
-	ext = X509V3_EXT_conf_nid(NULL, &ctx, NID_ext_key_usage, "serverAuth");
-	assert(ext);
-	X509_add_ext(x509, ext, -1);
-	X509_EXTENSION_free(ext);
-	md = EVP_sha256();
-	assert(X509_sign(x509, pkey, md) != 0);
-
-	bio_x509 = BIO_new(BIO_s_mem());
-	assert(bio_x509 != NULL);
-	PEM_write_bio_X509(bio_x509, x509);
-	BIO_get_mem_ptr(bio_x509, &mem_x509);
-	b->server_cert_content = (char *)calloc(mem_x509->length+1, 1);
-	memcpy(b->server_cert_content, mem_x509->data, mem_x509->length);
-	//weston_log("%s", b->server_cert_content);
-	BIO_free_all(bio_x509);
-
-	X509_free(x509);
-	EVP_PKEY_free(pkey);
+	size = BIO_get_mem_data(pem, &data);
+	if (size <= 0 || !(key_pem = strndup(data, size)) ||
+	    BIO_reset(pem) <= 0 || !PEM_write_bio_X509(pem, cert))
+		goto out;
+	size = BIO_get_mem_data(pem, &data);
+	if (size <= 0 || !(b->server_cert_content = strndup(data, size)))
+		goto out;
+	b->server_key_content = key_pem;
+	ok = true;
+out:
+	if (!ok)
+		free(key_pem);
+	BIO_free(pem);
+	BN_free(number);
+	X509_EXTENSION_free(usage);
+	X509_free(cert);
+	EVP_PKEY_free(key);
+	EVP_PKEY_CTX_free(keys);
+	return ok;
 }
 #endif
+
+static bool
+rdp_prepare_credentials(struct rdp_backend *b, bool vsock)
+{
+	/* FreeRDP 3 checks the certificate before protocol negotiation,
+	 * including for local VSOCK peers. Preserve configured identities. */
+#if FREERDP_VERSION_MAJOR < 3
+	if (vsock || b->rdp_key)
+		return true;
+#else
+	(void)vsock;
+#endif
+	if (is_tls_enabled(b))
+		return true;
+#if HAVE_OPENSSL
+	return rdp_generate_session_tls(b);
+#else
+	return false;
+#endif
+}
 
 static const struct weston_rdp_output_api api = {
 	rdp_head_get_rdpmonitor,
@@ -2303,26 +2330,9 @@ rdp_backend_create(struct weston_compositor *compositor,
 	compositor->backend = &b->base;
 
 	fd = use_vsock_fd(config->port);
-	/* if we are using VSOCK to connect to the rdp backend, we don't need to enforce the TLS
-	   encryption, since FreeRDP will consider AF_UNIX and AF_VSOCK as a local connection */
-	if (fd <= 0 || config->env_socket)
-	{
-		if (!b->rdp_key && (!b->server_cert || !b->server_key)) {
-	#if HAVE_OPENSSL
-			rdp_generate_session_tls(b);
-	#else
-			rdp_debug_error(b, "the RDP compositor requires keys and an optional certificate for RDP or TLS security ("
-					"--rdp4-key or --rdp-tls-cert/--rdp-tls-key)\n");
-			goto err_free_strings;
-	#endif
-		}
-
-		/* activate TLS only if certificate/key are available */
-		if (is_tls_enabled(b)) {
-			rdp_debug_error(b, "TLS support activated\n");
-		} else if (!b->rdp_key) {
-			goto err_free_strings;
-		}
+	if (!rdp_prepare_credentials(b, fd > 0 && !config->env_socket)) {
+		rdp_debug_error(b, "missing RDP credentials or session certificate generation failed\n");
+		goto err_free_strings;
 	}
 
 	if (weston_compositor_set_presentation_clock_software(compositor) < 0)
