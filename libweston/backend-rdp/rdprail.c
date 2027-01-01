@@ -1227,8 +1227,18 @@ rail_grfx_client_frame_acknowledge(RdpgfxServerContext *context,
 	struct rdp_backend *b = peer_ctx->rdpBackend;
 	rdp_debug_verbose(b, "Client: GrfxFrameAcknowledge(queueDepth = 0x%x, frameId = 0x%x, decodedFrame = %d)\n",
 			  frameAcknowledge->queueDepth, frameAcknowledge->frameId, frameAcknowledge->totalFramesDecoded);
-	__atomic_store_n(&peer_ctx->acknowledgedFrameId, frameAcknowledge->frameId, __ATOMIC_RELEASE);
-	__atomic_store_n(&peer_ctx->isAcknowledgedSuspended, (frameAcknowledge->queueDepth == 0xffffffff), __ATOMIC_RELEASE);
+	/* Suspension and resumption may span an arbitrary number of frames.
+	 * Preserve their existing resynchronization semantics.
+	 */
+	if (frameAcknowledge->queueDepth == 0xffffffff ||
+	    __atomic_load_n(&peer_ctx->isAcknowledgedSuspended, __ATOMIC_ACQUIRE)) {
+		__atomic_store_n(&peer_ctx->acknowledgedFrameId, frameAcknowledge->frameId, __ATOMIC_RELEASE);
+		__atomic_store_n(&peer_ctx->isAcknowledgedSuspended,
+				 frameAcknowledge->queueDepth == 0xffffffff, __ATOMIC_RELEASE);
+	} else if (!rdp_rail_advance_frame_ack(peer_ctx, frameAcknowledge->frameId)) {
+		rdp_debug_error(b, "Client: GrfxFrameAcknowledge: stale or out-of-range frameId:0x%x\n",
+				frameAcknowledge->frameId);
+	}
 	return CHANNEL_RC_OK;
 }
 
