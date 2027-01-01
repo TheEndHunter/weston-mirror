@@ -1319,11 +1319,12 @@ gfxredir_client_present_buffer_ack(GfxRedirServerContext *context,
 					presentAck->windowId);
 	if (surface) {
 		rail_state = surface->backend_state;
-		if (rail_state && rail_state->isUpdatePending) {
+		if (rail_state && rail_state->isUpdatePending &&
+		    rail_state->pendingPresentId == (uint32_t)presentAck->presentId) {
 			peer_ctx->acknowledgedFrameId = (uint32_t)presentAck->presentId;
 			rail_state->isUpdatePending = FALSE;
 		} else {
-			rdp_debug_error(b, "Client: PresentBufferAck: no pending window update\n");
+			rdp_debug_error(b, "Client: PresentBufferAck: no matching pending window update\n");
 		}
 	} else {
 		rdp_debug_error(b,
@@ -2797,6 +2798,7 @@ rdp_rail_update_window(struct weston_surface *surface,
 				}
 
 				if (redir_ctx->PresentBuffer(redir_ctx, &present_buffer) == 0) {
+					rail_state->pendingPresentId = (uint32_t)present_buffer.presentId;
 					rail_state->isUpdatePending = TRUE;
 					iter_data->isUpdatePending = TRUE;
 				} else {
