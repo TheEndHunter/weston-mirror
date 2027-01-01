@@ -779,10 +779,10 @@ rail_client_ClientGetAppidReq_callback(bool freeOnly, void *arg)
 			RAIL_GET_APPID_RESP_EX getAppIdRespEx = {};
 
 			getAppIdRespEx.windowID = getAppidReq->windowId;
-			for (i = 0, p = &getAppIdRespEx.applicationID[0]; i < strlen(appId); i++, p++)
+			for (i = 0, p = &getAppIdRespEx.applicationID[0]; appId[i] && i + 1 < sizeof(getAppIdRespEx.applicationID) / sizeof(getAppIdRespEx.applicationID[0]); i++, p++)
 				*p = (unsigned short)appId[i];
 			getAppIdRespEx.processId = (uint32_t) pid;
-			for (i = 0, p = &getAppIdRespEx.processImageName[0]; i < strlen(imageName); i++, p++)
+			for (i = 0, p = &getAppIdRespEx.processImageName[0]; imageName[i] && i + 1 < sizeof(getAppIdRespEx.processImageName) / sizeof(getAppIdRespEx.processImageName[0]); i++, p++)
 				*p = (unsigned short)imageName[i];
 			peer_ctx->rail_server_context->ServerGetAppidRespEx(peer_ctx->rail_server_context,
 									   &getAppIdRespEx);
@@ -790,7 +790,7 @@ rail_client_ClientGetAppidReq_callback(bool freeOnly, void *arg)
 			RAIL_GET_APPID_RESP_ORDER getAppIdResp = {};
 
 			getAppIdResp.windowId = getAppidReq->windowId;
-			for (i = 0, p = &getAppIdResp.applicationId[0]; i < strlen(appId); i++, p++)
+			for (i = 0, p = &getAppIdResp.applicationId[0]; appId[i] && i + 1 < sizeof(getAppIdResp.applicationId) / sizeof(getAppIdResp.applicationId[0]); i++, p++)
 				*p = (unsigned short)appId[i];
 			peer_ctx->rail_server_context->ServerGetAppidResp(peer_ctx->rail_server_context,
 									 &getAppIdResp);
