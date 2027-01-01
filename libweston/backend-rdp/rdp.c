@@ -377,9 +377,23 @@ finish_frame_handler(void *data)
 {
 	struct rdp_output *output = data;
 	struct timespec ts;
+	struct rdp_backend *b = to_rdp_backend(output->base.compositor);
 
 	weston_compositor_read_presentation_clock(output->base.compositor, &ts);
 	weston_output_finish_frame(&output->base, &ts, 0);
+
+	/* The regular frame timer also handles terminal recovery if the retry
+	 * timer could not be allocated or armed. */
+	if (b->rdp_peer) {
+		freerdp_peer *client = b->rdp_peer;
+		RdpPeerContext *peer_ctx = (RdpPeerContext *)client->context;
+
+		if (peer_ctx->graphics_transport_failed) {
+			client->Disconnect(client);
+			freerdp_peer_context_free(client);
+			freerdp_peer_free(client);
+		}
+	}
 
 	return 1;
 }
@@ -854,7 +868,7 @@ rdp_peer_context_free(freerdp_peer* client, RdpPeerContext* context)
 			if (output->graphics_retry_timer)
 				wl_event_source_timer_update(output->graphics_retry_timer, 0);
 			output->graphics_retry_count = 0;
-	output->graphics_retry_armed = false;
+			output->graphics_retry_armed = false;
 		}
 		context->rdpBackend->rdp_peer = NULL;
 	}
