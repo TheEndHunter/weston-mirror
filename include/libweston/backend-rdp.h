@@ -245,8 +245,8 @@ struct weston_surface_rail_state {
 	bool forceRecreateSurface;
 	bool forceUpdateWindowState;
 	bool error;
-	bool isUpdatePending;
-	uint32_t pendingPresentId;
+	/* Zero means idle; otherwise the 32-bit presentation ID plus one. */
+	uint64_t pendingPresentation;
 	bool isFirstUpdateDone;
 	void *get_label;
 	int taskbarButton;
