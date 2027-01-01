@@ -1874,7 +1874,11 @@ rdp_rail_destroy_window(struct wl_listener *listener, void *data)
 				freerdp_peer *client = peer_ctx->rail_grfx_server_context->custom;
 				int waitRetry = 0;
 				while (__atomic_load_n(&rail_state->isUpdatePending, __ATOMIC_ACQUIRE) ||
-				       (__atomic_load_n(&peer_ctx->currentFrameId, __ATOMIC_ACQUIRE) != __atomic_load_n(&peer_ctx->acknowledgedFrameId, __ATOMIC_ACQUIRE) &&
+				       (
+#ifdef HAVE_FREERDP_GFXREDIR_H
+				        !b->use_gfxredir &&
+#endif
+				        __atomic_load_n(&peer_ctx->currentFrameId, __ATOMIC_ACQUIRE) != __atomic_load_n(&peer_ctx->acknowledgedFrameId, __ATOMIC_ACQUIRE) &&
 				        !__atomic_load_n(&peer_ctx->isAcknowledgedSuspended, __ATOMIC_ACQUIRE))) {
 					if (++waitRetry > 1000) { /* timeout after 10 sec. */
 						rdp_debug_error(b, "%s: update is still pending in client side (windowId:0x%x)\n",
@@ -3198,7 +3202,15 @@ rdp_rail_output_repaint(struct weston_output *output,
 	struct rdp_backend *b = to_rdp_backend(ec);
 	RdpPeerContext *peer_ctx = (RdpPeerContext *)b->rdp_peer->context;
 
-	if (__atomic_load_n(&peer_ctx->isAcknowledgedSuspended, __ATOMIC_ACQUIRE) ||
+	/* GFXREDIR has one outstanding presentation per window, enforced by
+	 * rdp_rail_update_window_iter. Its global ID watermark is not a count
+	 * of outstanding frames (failed sends and out-of-order ACKs leave gaps).
+	 */
+	if (
+#ifdef HAVE_FREERDP_GFXREDIR_H
+	    b->use_gfxredir ||
+#endif
+	    __atomic_load_n(&peer_ctx->isAcknowledgedSuspended, __ATOMIC_ACQUIRE) ||
 	    ((__atomic_load_n(&peer_ctx->currentFrameId, __ATOMIC_ACQUIRE) - __atomic_load_n(&peer_ctx->acknowledgedFrameId, __ATOMIC_ACQUIRE)) < 2)) {
 		struct update_window_iter_data iter_data = {};
 
