@@ -103,6 +103,7 @@ struct app_list_context {
 		pid_t pid;
 		char *app_id;
 		uint32_t window_id;
+		bool sent;
 	} associate_window_app_id;
 	struct {
 		char requestedClientLanguageId[32]; // 32 = RDPAPPLIST_LANG_SIZE.
@@ -418,7 +419,7 @@ send_app_entry(struct desktop_shell *shell, char *key, struct app_entry *entry,
 	return sent;
 }
 
-static void
+static bool
 send_associate_window_app_id(struct desktop_shell *shell, pid_t pid, char *app_id, uint32_t window_id)
 {
 	struct app_list_context *context = (struct app_list_context *)shell->app_list_context;
@@ -428,7 +429,7 @@ send_associate_window_app_id(struct desktop_shell *shell, pid_t pid, char *app_i
 	char *app_desc = NULL;
 
 	if (!shell->rdprail_api->notify_app_list)
-		return;
+		return false;
 
 	entry = (struct app_entry *)HashTable_GetItemValue(context->table, app_id);
 	if (entry) {
@@ -450,8 +451,10 @@ send_associate_window_app_id(struct desktop_shell *shell, pid_t pid, char *app_i
 	app_list_data.appDesc = app_desc;
 	app_list_data.appWindowId = window_id;
 
-	if (!shell->rdprail_api->notify_app_list(shell->rdp_backend, &app_list_data))
-		shell_rdp_debug_error(shell, "send_associate_window_app_id: notification failed for window 0x%x\n", window_id);
+	if (shell->rdprail_api->notify_app_list(shell->rdp_backend, &app_list_data))
+		return true;
+	shell_rdp_debug_error(shell, "send_associate_window_app_id: notification failed for window 0x%x\n", window_id);
+	return false;
 }
 
 static void
@@ -657,28 +660,21 @@ static bool
 app_list_key_from_file(char *key, size_t key_length, char *file)
 {
 	char *ext = is_desktop_file(file);
-	if (ext) {
-		copy_string(key, key_length, file);
-		key[ext-file] = '\0'; // drop ".desktop" extention for key.
-		/* Despite wayland protocol specification notes below,
-		   many applications specify only last component of
-		   reserse DNS as app ID, so "FooViewer" only in below example,
-		   thus here make only that part as key.
-		   [from xdg-shell.xml]
-		   <request name="set_app_id">
-			The compositor shell will try to group application surfaces together
-			by their app ID. As a best practice, it is suggested to select app
-			ID's that match the basename of the application's .desktop file.
-			For example, "org.freedesktop.FooViewer" where the .desktop file is
-			"org.freedesktop.FooViewer.desktop".
-		*/
-		char *s = strrchr(key, '.');
-		if (s &&
-			s != key &&
-			*(++s) != '\0')
-			copy_string(key, key_length, s);
-	}
-	return ext != NULL;
+	if (!ext || ext == file || (size_t)(ext - file) >= key_length)
+		return false;
+	memcpy(key, file, ext - file);
+	key[ext - file] = '\0';
+
+	/* Waydroid exports waydroid.<package>.desktop. Keep the namespace
+	 * and every package component, including common tails like Settings. */
+	if (!strncmp(key, "waydroid.", 9))
+		return key[9] != '\0';
+
+	/* Preserve the existing basename convention for other applications. */
+	char *tail = strrchr(key, '.');
+	if (tail && tail != key && tail[1])
+		memmove(key, tail + 1, strlen(tail + 1) + 1);
+	return true;
 }
 
 static void
@@ -1217,7 +1213,8 @@ app_list_monitor_thread(LPVOID arg)
 				context->associate_window_app_id.app_id,
 				context->associate_window_app_id.window_id);
 
-			send_associate_window_app_id(shell,
+			context->associate_window_app_id.sent =
+				send_associate_window_app_id(shell,
 				context->associate_window_app_id.pid,
 				context->associate_window_app_id.app_id,
 				context->associate_window_app_id.window_id);
@@ -1487,7 +1484,7 @@ void app_list_find_image_name(struct desktop_shell *shell, pid_t pid, char *imag
 	return;
 }
 
-void app_list_associate_window_app_id(struct desktop_shell *shell, pid_t pid, char *app_id, uint32_t window_id)
+bool app_list_associate_window_app_id(struct desktop_shell *shell, pid_t pid, char *app_id, uint32_t window_id)
 {
 #if HAVE_WINPR && HAVE_GLIB
 	struct app_list_context *context = (struct app_list_context *)shell->app_list_context;
@@ -1500,18 +1497,21 @@ void app_list_associate_window_app_id(struct desktop_shell *shell, pid_t pid, ch
 		context->associate_window_app_id.app_id = app_id;
 		context->associate_window_app_id.window_id = window_id;
 
-		/* signal worker thread to load icon at worker thread */
-		SetEvent(context->associateWindowAppIdEvent);
-		WaitForSingleObject(context->replyEvent, INFINITE);
-		/* here must reset since winpr doesn't support auto reset event */
-		ResetEvent(context->replyEvent);
+		context->associate_window_app_id.sent = false;
+		bool sent = false;
+		if (SetEvent(context->associateWindowAppIdEvent) &&
+		    WaitForSingleObject(context->replyEvent, INFINITE) == WAIT_OBJECT_0) {
+			sent = context->associate_window_app_id.sent;
+			ResetEvent(context->replyEvent);
+		}
 
 		context->associate_window_app_id.pid = (pid_t) 0;
 		context->associate_window_app_id.app_id = NULL;
 		context->associate_window_app_id.window_id = 0;
+		return sent;
 	}
 #endif
-	return;
+	return false;
 }
 
 bool app_list_start_backend_update(struct desktop_shell *shell, char *clientLanguageId)
