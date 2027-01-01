@@ -243,6 +243,7 @@ struct rdp_peer_context {
 #ifdef HAVE_FREERDP_GFXREDIR_H
 	struct rdp_id_manager poolId;
 	struct rdp_id_manager bufferId;
+	uint32_t gfxredirLastPresentedWindow;
 #endif // HAVE_FREERDP_GFXREDIR_H
 	uint32_t currentFrameId;
 	uint32_t acknowledgedFrameId;
