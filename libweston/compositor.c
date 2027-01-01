@@ -4364,8 +4364,15 @@ weston_surface_copy_content(struct weston_surface *surface,
 	if (!target_height)
 		target_height = src_height;
 
+	if (!target || target_width <= 0 || target_height <= 0 ||
+	    (size_t)target_width > SIZE_MAX / bytespp)
+		return -1;
+
 	if (!target_stride)
-		target_stride = target_width * bytespp;
+		target_stride = (size_t)target_width * bytespp;
+
+	if (target_stride < (size_t)target_width * bytespp)
+		return -1;
 
 	if (!rer->surface_copy_content)
 		return -1;
@@ -4378,10 +4385,11 @@ weston_surface_copy_content(struct weston_surface *surface,
 	if (src_width <= 0 || src_height <= 0)
 		return -1;
 
-	if (src_x + src_width > cw || src_y + src_height > ch)
+	if (src_width > cw || src_height > ch ||
+	    src_x > cw - src_width || src_y > ch - src_height)
 		return -1;
 
-	if (target_stride * target_height > size)
+	if ((size_t)target_height > size / target_stride)
 		return -1;
 
 	return rer->surface_copy_content(surface, target, size, target_stride, target_width, target_height,
