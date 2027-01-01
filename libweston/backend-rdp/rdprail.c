@@ -2136,6 +2136,8 @@ rdp_rail_update_window(struct weston_surface *surface,
 		}
 		if (!rail_state->isCursor) {
 			if (strcmp(surface->role_name, "wl_pointer-cursor") == 0) {
+				if (__atomic_load_n(&rail_state->pendingPresentation, __ATOMIC_ACQUIRE))
+					return RDP_WINDOW_UPDATE_OK;
 				rdp_debug_error(b, "!!!cursor role is added after creation - WindowId:0x%x\n", window_id);
 
 				/* convert to RDP cursor */
@@ -2599,7 +2601,9 @@ rdp_rail_update_window(struct weston_surface *surface,
 
 	/* Metadata orders above do not consume a presentation slot. */
 #ifdef HAVE_FREERDP_GFXREDIR_H
-	if (b->use_gfxredir && iter_data->pendingPresentations >= GFXREDIR_MAX_PENDING_PRESENTATIONS)
+	if (b->use_gfxredir &&
+	    (__atomic_load_n(&rail_state->pendingPresentation, __ATOMIC_ACQUIRE) ||
+	     iter_data->pendingPresentations >= GFXREDIR_MAX_PENDING_PRESENTATIONS))
 		return RDP_WINDOW_UPDATE_OK;
 #endif
 
@@ -3168,7 +3172,11 @@ rdp_rail_update_window_iter(void *element, void *data)
 
 	if (rail_state->isCursor)
 		rdp_rail_update_cursor(surface);
-	else if ((__atomic_load_n(&rail_state->pendingPresentation, __ATOMIC_ACQUIRE) != 0) == FALSE) {
+	else if (
+#ifdef HAVE_FREERDP_GFXREDIR_H
+		 b->use_gfxredir ||
+#endif
+		 !__atomic_load_n(&rail_state->pendingPresentation, __ATOMIC_ACQUIRE)) {
 		int result = rdp_rail_update_window(surface, iter_data);
 
 		if (result == RDP_WINDOW_UPDATE_TRANSPORT_ERROR)
@@ -3258,11 +3266,12 @@ gfxredir_update_windows_fair(RdpPeerContext *peer_ctx,
 	for (size_t i = 0; i < order.count && !iter_data->updateFailed; i++) {
 		struct weston_surface *surface = order.windows[(start + i) % order.count];
 		struct weston_surface_rail_state *state = surface->backend_state;
+		uint32_t window_id = state->window_id;
 		unsigned int before = iter_data->pendingPresentations;
 
 		rdp_rail_update_window_iter(surface, iter_data);
 		if (iter_data->pendingPresentations > before)
-			peer_ctx->gfxredirLastPresentedWindow = state->window_id;
+			peer_ctx->gfxredirLastPresentedWindow = window_id;
 	}
 	free(order.windows);
 }
