@@ -2211,6 +2211,7 @@ import_yuv_dmabuf(struct gl_renderer *gr,
 			while (j) {
 				ret = egl_image_unref(image->images[--j]);
 				assert(ret == 0);
+				image->images[j] = NULL;
 			}
 			return false;
 		}
@@ -2589,10 +2590,15 @@ gl_renderer_attach_dmabuf(struct weston_surface *surface,
 	/* The dmabuf_image should have been created during the import */
 	assert(image != NULL);
 
-	for (i = 0; i < image->num_images; ++i)
+	for (i = 0; i < image->num_images; ++i) {
 		egl_image_unref(image->images[i]);
+		image->images[i] = NULL;
+	}
+	image->num_images = 0;
 
 	if (!import_known_dmabuf(gr, image)) {
+		gs->buffer_type = BUFFER_TYPE_NULL;
+		gs->shader = NULL;
 		linux_dmabuf_buffer_send_server_error(dmabuf, "EGL dmabuf import failed");
 		return;
 	}
