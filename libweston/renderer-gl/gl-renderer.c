@@ -2764,6 +2764,8 @@ gl_renderer_surface_copy_content(struct weston_surface *surface,
 		gl_renderer_flush_damage(surface);
 		/* fall through */
 	case BUFFER_TYPE_EGL:
+		if (ensure_surface_buffer_is_ready(gr, gs) < 0)
+			return -1;
 		break;
 	}
 
