@@ -2389,8 +2389,10 @@ gl_renderer_query_dmabuf_formats(struct weston_compositor *wc,
 		DRM_FORMAT_XYUV8888,
 	};
 	bool fallback = false;
-	EGLint num;
+	EGLint num, capacity;
 
+	*formats = NULL;
+	*num_formats = 0;
 	assert(gr->has_dmabuf_import);
 
 	if (!gr->has_dmabuf_import_modifiers ||
@@ -2399,6 +2401,9 @@ gl_renderer_query_dmabuf_formats(struct weston_compositor *wc,
 		fallback = true;
 	}
 
+	if (num <= 0)
+		return;
+	capacity = num;
 	*formats = calloc(num, sizeof(int));
 	if (*formats == NULL) {
 		*num_formats = 0;
@@ -2411,9 +2416,10 @@ gl_renderer_query_dmabuf_formats(struct weston_compositor *wc,
 		return;
 	}
 
-	if (!gr->query_dmabuf_formats(gr->egl_display, num, *formats, &num)) {
-		*num_formats = 0;
+	if (!gr->query_dmabuf_formats(gr->egl_display, capacity, *formats, &num) ||
+	    num <= 0 || num > capacity) {
 		free(*formats);
+		*formats = NULL;
 		return;
 	}
 
@@ -2426,18 +2432,23 @@ gl_renderer_query_dmabuf_modifiers_full(struct gl_renderer *gr, int format,
 					unsigned **external_only,
 					int *num_modifiers)
 {
-	int num;
+	int num, capacity;
 
+	*modifiers = NULL;
+	*num_modifiers = 0;
+	if (external_only)
+		*external_only = NULL;
 	assert(gr->has_dmabuf_import);
 
 	if (!gr->has_dmabuf_import_modifiers ||
 		!gr->query_dmabuf_modifiers(gr->egl_display, format, 0, NULL,
 					    NULL, &num) ||
-		num == 0) {
+		num <= 0) {
 		*num_modifiers = 0;
 		return;
 	}
 
+	capacity = num;
 	*modifiers = calloc(num, sizeof(uint64_t));
 	if (*modifiers == NULL) {
 		*num_modifiers = 0;
@@ -2448,16 +2459,21 @@ gl_renderer_query_dmabuf_modifiers_full(struct gl_renderer *gr, int format,
 		if (*external_only == NULL) {
 			*num_modifiers = 0;
 			free(*modifiers);
+			*modifiers = NULL;
 			return;
 		}
 	}
 	if (!gr->query_dmabuf_modifiers(gr->egl_display, format,
-				num, *modifiers, external_only ?
-				*external_only : NULL, &num)) {
+				capacity, *modifiers, external_only ?
+				*external_only : NULL, &num) ||
+	    num <= 0 || num > capacity) {
 		*num_modifiers = 0;
 		free(*modifiers);
-		if (external_only)
+		*modifiers = NULL;
+		if (external_only) {
 			free(*external_only);
+			*external_only = NULL;
+		}
 		return;
 	}
 
