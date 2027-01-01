@@ -450,7 +450,8 @@ send_associate_window_app_id(struct desktop_shell *shell, pid_t pid, char *app_i
 	app_list_data.appDesc = app_desc;
 	app_list_data.appWindowId = window_id;
 
-	shell->rdprail_api->notify_app_list(shell->rdp_backend, &app_list_data);
+	if (!shell->rdprail_api->notify_app_list(shell->rdp_backend, &app_list_data))
+		shell_rdp_debug_error(shell, "send_associate_window_app_id: notification failed for window 0x%x\n", window_id);
 }
 
 static void
@@ -1173,8 +1174,17 @@ app_list_monitor_thread(LPVOID arg)
 			sprintf(path, "/proc/%d/exe", context->find_image_name.pid);
 			if (!context->find_image_name.is_wayland)
 				attach_app_list_namespace(shell);
-			if (readlink(path, context->find_image_name.image_name, context->find_image_name.image_name_size) < 0)
+			ssize_t image_len = readlink(path, context->find_image_name.image_name,
+						     context->find_image_name.image_name_size);
+			if (image_len < 0) {
+				context->find_image_name.image_name[0] = '\0';
 				shell_rdp_debug(shell, "app_list_monitor_thread: readlink failed %s:%s\n", path, strerror(errno));
+			} else if ((size_t)image_len >= context->find_image_name.image_name_size) {
+				context->find_image_name.image_name[0] = '\0';
+				shell_rdp_debug_error(shell, "app_list_monitor_thread: executable path truncated\n");
+			} else {
+				context->find_image_name.image_name[image_len] = '\0';
+			}
 			if (!context->find_image_name.is_wayland)
 				detach_app_list_namespace(shell);
 			shell_rdp_debug_verbose(shell, "app_list_monitor_thread: Linux image_path:%s\n",
