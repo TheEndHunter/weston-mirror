@@ -2064,6 +2064,7 @@ struct update_window_iter_data {
 	BOOL needEndFrame;
 	BOOL isUpdatePending;
 	BOOL updateFailed;
+	BOOL retryableFailure;
 #ifdef HAVE_FREERDP_GFXREDIR_H
 	unsigned int pendingPresentations;
 #endif
@@ -2077,6 +2078,7 @@ enum rdp_window_update_result {
 	RDP_WINDOW_UPDATE_OK = 0,
 	RDP_WINDOW_UPDATE_LOCAL_ERROR = -1,
 	RDP_WINDOW_UPDATE_TRANSPORT_ERROR = -2,
+	RDP_WINDOW_UPDATE_RETRYABLE_ERROR = -3,
 };
 
 static int
@@ -2909,7 +2911,8 @@ rdp_rail_update_window(struct weston_surface *surface,
 				/* Publish the ID before the client can acknowledge the send. */
 				uint64_t token = (uint64_t)present_buffer.presentId + 1;
 				__atomic_store_n(&rail_state->pendingPresentation, token, __ATOMIC_RELEASE);
-				if (redir_ctx->PresentBuffer(redir_ctx, &present_buffer) == 0) {
+				UINT present_status = redir_ctx->PresentBuffer(redir_ctx, &present_buffer);
+				if (present_status == CHANNEL_RC_OK) {
 					iter_data->pendingPresentations++;
 					iter_data->isUpdatePending = TRUE;
 				} else {
@@ -2918,8 +2921,9 @@ rdp_rail_update_window(struct weston_surface *surface,
 					rdp_debug_error(b,
 							"PresentBuffer failed for windowId:0x%x\n",
 							window_id);
-					/* Retain damage and first-update state for a later repaint. */
-					return RDP_WINDOW_UPDATE_TRANSPORT_ERROR;
+					/* Only allocation failure is known to precede channel write. */
+					return present_status == CHANNEL_RC_NO_MEMORY ?
+						RDP_WINDOW_UPDATE_RETRYABLE_ERROR : RDP_WINDOW_UPDATE_TRANSPORT_ERROR;
 				}
 			} else
 #endif /* HAVE_FREERDP_GFXREDIR_H */
@@ -3179,8 +3183,11 @@ rdp_rail_update_window_iter(void *element, void *data)
 		 !__atomic_load_n(&rail_state->pendingPresentation, __ATOMIC_ACQUIRE)) {
 		int result = rdp_rail_update_window(surface, iter_data);
 
-		if (result == RDP_WINDOW_UPDATE_TRANSPORT_ERROR)
+		if (result == RDP_WINDOW_UPDATE_TRANSPORT_ERROR ||
+		    result == RDP_WINDOW_UPDATE_RETRYABLE_ERROR) {
 			iter_data->updateFailed = TRUE;
+			iter_data->retryableFailure = result == RDP_WINDOW_UPDATE_RETRYABLE_ERROR;
+		}
 		else if (result == RDP_WINDOW_UPDATE_LOCAL_ERROR)
 			rdp_debug_error(b, "Local graphics update failed for windowId:0x%x\n",
 					rail_state->window_id);
@@ -3439,8 +3446,13 @@ rdp_rail_output_repaint(struct weston_output *output,
 
 	struct rdp_output *retry_output = container_of(output, struct rdp_output, base);
 
-	if (peer_ctx->graphics_transport_failed || retry_output->graphics_retry_armed)
+	if (peer_ctx->graphics_transport_failed)
 		return;
+	struct rdp_output *other_output;
+	wl_list_for_each(other_output, &b->output_list, link) {
+		if (other_output->graphics_retry_armed)
+			return;
+	}
 
 	/* GFXREDIR has one outstanding presentation per window, enforced by
 	 * rdp_rail_update_window_iter. Its global ID watermark is not a count
@@ -3501,7 +3513,8 @@ rdp_rail_output_repaint(struct weston_output *output,
 		if (iter_data.updateFailed) {
 			bool retry = false;
 #ifdef HAVE_FREERDP_GFXREDIR_H
-			retry = b->use_gfxredir && retry_output->graphics_retry_count < 3;
+			retry = b->use_gfxredir && iter_data.retryableFailure &&
+				retry_output->graphics_retry_count < 3;
 #endif
 			if (retry && retry_output->graphics_retry_timer) {
 				unsigned int delay = 100u << retry_output->graphics_retry_count;
