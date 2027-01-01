@@ -113,6 +113,7 @@ struct rdp_backend {
 	rdp_audio_out_setup audio_out_setup;
 	rdp_audio_out_teardown audio_out_teardown;
 
+	bool vsock_listener;
 	const struct weston_rdprail_shell_api *rdprail_shell_api;
 	void *rdprail_shell_context;
 	char *rdprail_shell_name;

@@ -949,6 +949,29 @@ out_clean:
 static BOOL
 xf_peer_capabilities(freerdp_peer* client)
 {
+#if FREERDP_VERSION_MAJOR >= 3
+	RdpPeerContext *ctx = (RdpPeerContext *)client->context;
+	struct rdp_backend *b = ctx->rdpBackend;
+	rdpSettings *settings = client->context->settings;
+
+	/* FreeRDP 3 synthesizes a monitor after Demand Active if the client
+	 * provided no topology. Match the WSLg 2.x single-display path and
+	 * let xf_peer_activate apply the local desktop geometry instead.
+	 * Keep the display-control channel for future monitor changes. */
+	if (b->vsock_listener && b->rdprail_shell_api &&
+	    freerdp_settings_get_bool(settings, FreeRDP_HiDefRemoteApp) &&
+	    freerdp_settings_get_bool(settings, FreeRDP_SupportMonitorLayoutPdu) &&
+	    freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount) == 0) {
+		const char *opt = getenv("WSLG_SEND_SYNTHETIC_MONITOR");
+		bool send = opt && strcmp(opt, "1") == 0;
+
+		rdp_debug(b, "WSLg VSOCK: synthetic monitor layout %s\n",
+			  send ? "enabled" : "deferred to local activation");
+		if (!send)
+			return freerdp_settings_set_bool(settings,
+					FreeRDP_SupportMonitorLayoutPdu, FALSE);
+	}
+#endif
 	return TRUE;
 }
 
@@ -2402,7 +2425,8 @@ rdp_backend_create(struct weston_compositor *compositor,
 	compositor->backend = &b->base;
 
 	fd = use_vsock_fd(config->port);
-	if (!rdp_prepare_credentials(b, fd > 0 && !config->env_socket)) {
+	b->vsock_listener = fd > 0 && !config->env_socket;
+	if (!rdp_prepare_credentials(b, b->vsock_listener)) {
 		rdp_debug_error(b, "missing RDP credentials or session certificate generation failed\n");
 		goto err_free_strings;
 	}

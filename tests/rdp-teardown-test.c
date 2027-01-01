@@ -4,6 +4,38 @@
 
 #include "../libweston/backend-rdp/rdp.c"
 
+#if FREERDP_VERSION_MAJOR >= 3
+ZUC_TEST(rdp_teardown, single_display_capabilities)
+{
+	struct weston_rdprail_shell_api api = { 0 };
+	struct rdp_backend backend = { .rdprail_shell_api = &api };
+	RdpPeerContext ctx = { .rdpBackend = &backend };
+	freerdp_peer peer = { 0 };
+	rdpSettings *s = freerdp_settings_new(FREERDP_SETTINGS_SERVER_MODE);
+
+	ZUC_ASSERT_TRUE(s != NULL);
+	ctx._p.settings = s;
+	peer.context = (rdpContext *)&ctx;
+	ZUC_ASSERT_TRUE(freerdp_settings_set_bool(s, FreeRDP_HiDefRemoteApp, TRUE));
+	ZUC_ASSERT_TRUE(freerdp_settings_set_bool(s, FreeRDP_SupportMonitorLayoutPdu, TRUE));
+	ZUC_ASSERT_TRUE(freerdp_settings_set_uint32(s, FreeRDP_MonitorCount, 0));
+	ZUC_ASSERT_TRUE(xf_peer_capabilities(&peer));
+	ZUC_ASSERT_TRUE(freerdp_settings_get_bool(s, FreeRDP_SupportMonitorLayoutPdu));
+	backend.vsock_listener = true;
+	ZUC_ASSERT_TRUE(freerdp_settings_set_uint32(s, FreeRDP_MonitorCount, 1));
+	ZUC_ASSERT_TRUE(xf_peer_capabilities(&peer));
+	ZUC_ASSERT_TRUE(freerdp_settings_get_bool(s, FreeRDP_SupportMonitorLayoutPdu));
+	ZUC_ASSERT_TRUE(freerdp_settings_set_uint32(s, FreeRDP_MonitorCount, 0));
+	setenv("WSLG_SEND_SYNTHETIC_MONITOR", "1", 1);
+	ZUC_ASSERT_TRUE(xf_peer_capabilities(&peer));
+	ZUC_ASSERT_TRUE(freerdp_settings_get_bool(s, FreeRDP_SupportMonitorLayoutPdu));
+	unsetenv("WSLG_SEND_SYNTHETIC_MONITOR");
+	ZUC_ASSERT_TRUE(xf_peer_capabilities(&peer));
+	ZUC_ASSERT_FALSE(freerdp_settings_get_bool(s, FreeRDP_SupportMonitorLayoutPdu));
+	freerdp_settings_free(s);
+}
+#endif
+
 ZUC_TEST(rdp_teardown, activation_error_cleanup)
 {
 	struct weston_compositor compositor = { 0 };
