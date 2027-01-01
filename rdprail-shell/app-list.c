@@ -845,12 +845,17 @@ translate_to_windows_path(struct desktop_shell *shell, char *image_name, size_t 
 
 	if (shell->use_wslpath && is_file_exist("/usr/bin/wslpath")) {
 		pid_t pid;
-		int pipe[2] = {};
-		int imageNameLength, len;
+		int pipe[2];
+		size_t imageNameLength = 0;
+		ssize_t len = -1;
+		char *translated = malloc(image_name_size);
 
-		pipe2(pipe, O_CLOEXEC); 
-		if (!pipe[0] || !pipe[1]) {
+		if (!translated)
+			goto Exit;
+
+		if (pipe2(pipe, O_CLOEXEC) < 0) {
 			shell_rdp_debug(shell, "app_list_monitor_thread: pipe2 failed: %s\n", strerror(errno));
+			free(translated);
 			goto Exit;
 		}
 
@@ -859,6 +864,7 @@ translate_to_windows_path(struct desktop_shell *shell, char *image_name, size_t 
 			shell_rdp_debug(shell, "app_list_monitor_thread: fork() failed: %s\n", strerror(errno));
 			close(pipe[0]);
 			close(pipe[1]);
+			free(translated);
 			goto Exit;
 		}
 
@@ -884,32 +890,30 @@ translate_to_windows_path(struct desktop_shell *shell, char *image_name, size_t 
 
 		close(pipe[1]);
 
-		imageNameLength = 0;
-		while ((len = read(pipe[0], image_name + imageNameLength,
-			image_name_size - imageNameLength)) != 0) {
-			if (len < 0) {
-				shell_rdp_debug(shell, "app_list_monitor_thread: read error: %s\n", strerror(errno));
-				/* if already read some, clear it, otherwise leave as-is and fallback. */
-				if (imageNameLength) {
-					imageNameLength = 0;
-					image_name[0] = '\0';
-				}
+		while (imageNameLength < image_name_size) {
+			len = read(pipe[0], translated + imageNameLength,
+				   image_name_size - imageNameLength);
+			if (len < 0 && errno == EINTR)
+				continue;
+			if (len <= 0)
 				break;
-			}
-			imageNameLength += len;
+			imageNameLength += (size_t)len;
 		}
 
 		close(pipe[0]);
 
-		/* trim trailing '\n' */
-		while (imageNameLength > 0 &&
-			image_name[imageNameLength - 1] == '\n') {
-			image_name[imageNameLength - 1] = '\0';
-			imageNameLength--;
+		/* Accept only complete output with space for a terminator. */
+		if (imageNameLength < image_name_size && len == 0) {
+			while (imageNameLength > 0 &&
+			       translated[imageNameLength - 1] == '\n')
+				imageNameLength--;
+			if (imageNameLength && !memchr(translated, '\0', imageNameLength)) {
+				translated[imageNameLength] = '\0';
+				memcpy(image_name, translated, imageNameLength + 1);
+				is_succeeded = true;
+			}
 		}
-
-		if (imageNameLength)
-			is_succeeded = true;
+		free(translated);
 	}
 
 Exit:
