@@ -57,8 +57,8 @@ rdp_log_timestamp(char *buf, size_t len)
 {
 	struct timeval tv;
 	struct tm *brokendown_time;
-	char datestr[128];
-	char timestr[128];
+	char datestr[96];
+	char timestr[16] = { 0 };
 
 	gettimeofday(&tv, NULL);
 

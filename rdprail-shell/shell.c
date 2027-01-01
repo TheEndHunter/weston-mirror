@@ -271,8 +271,8 @@ shell_rdp_log_timestamp(char *buf, size_t len)
 {
 	struct timeval tv;
 	struct tm *brokendown_time;
-	char datestr[128];
-	char timestr[128];
+	char datestr[96];
+	char timestr[16] = { 0 };
 
 	gettimeofday(&tv, NULL);
 
@@ -2006,9 +2006,9 @@ grab_unsnap_motion(struct weston_pointer_grab *grab)
 	/* adjust move->dx based on new position */
 	move_dx = wl_fixed_from_int(cx) - pointer->grab_x;
 
-	shell_rdp_debug_verbose(shsurf->shell, "%s: restore surface:%p at (%d,%d) size:%dx%d from (%d,%d) size:%dx%d\n",
+	shell_rdp_debug_verbose(shsurf->shell, "%s: restore surface:%p at x=%d size:%dx%d from (%d,%d) size:%dx%d\n",
 			__func__, surface,
-			cx, cy,
+			cx,
 			shsurf->snapped.saved_width, shsurf->snapped.saved_height,
 			(int)shsurf->view->geometry.x, (int)shsurf->view->geometry.y,
 			surface->width, surface->height);
@@ -2064,9 +2064,9 @@ grab_unmaximized_motion(struct weston_pointer_grab *grab)
 	/* adjust move->dx based on new position */
 	move_dx = wl_fixed_from_int(cx) - pointer->grab_x;
 
-	shell_rdp_debug_verbose(shsurf->shell, "%s: restore surface:%p at (%d,%d) size:%dx%d from (%d,%d) size:%dx%d\n",
+	shell_rdp_debug_verbose(shsurf->shell, "%s: restore surface:%p at x=%d size:%dx%d from (%d,%d) size:%dx%d\n",
 			__func__, surface,
-			cx, cy,
+			cx,
 			shsurf->maximized.saved_width, shsurf->maximized.saved_height,
 			(int)shsurf->view->geometry.x, (int)shsurf->view->geometry.y,
 			surface->width, surface->height);

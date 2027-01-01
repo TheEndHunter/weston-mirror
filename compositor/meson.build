@@ -183,6 +183,10 @@ if get_option('systemd')
 endif
 
 if get_option('wslgd')
+	test('wslgd-socket', executable(
+		'wslgd-socket-test', '../tests/wslgd-socket-test.c',
+		install: false,
+	))
 	plugin_wslgd_notify = shared_library(
 		'wslgd-notify',
 		'wslgd-notify.c',
