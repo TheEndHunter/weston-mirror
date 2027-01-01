@@ -3530,6 +3530,11 @@ rdp_rail_peer_activate(freerdp_peer* client)
 		if (applist_ctx->ApplicationListCaps(applist_ctx, &app_list_caps) != CHANNEL_RC_OK)
 			goto error_exit;
 		free(app_list_caps.appListProviderName.string);
+		app_list_caps.appListProviderName.string = NULL;
+#if RDPAPPLIST_CHANNEL_VERSION >= 4
+		free(app_list_caps.appListProviderUniqueId.string);
+		app_list_caps.appListProviderUniqueId.string = NULL;
+#endif
 	}
 #endif /* HAVE_FREERDP_RDPAPPLIST_H */
 
@@ -3561,6 +3566,9 @@ error_exit:
 	if (applist_server_opened) {
 		applist_ctx->Close(applist_ctx);
 		free(app_list_caps.appListProviderName.string);
+#if RDPAPPLIST_CHANNEL_VERSION >= 4
+		free(app_list_caps.appListProviderUniqueId.string);
+#endif
 	}
 	if (applist_ctx) {
 		assert(b->rdpapplist_server_context_free);
@@ -4689,6 +4697,7 @@ rdp_rail_notify_app_list(void *rdp_backend,
 	struct rdp_backend *b = rdp_backend;
 	RdpAppListServerContext *applist_ctx;
 	RdpPeerContext *peer_ctx;
+	UINT status = ERROR_INVALID_DATA;
 
 	if (!b || !b->rdp_peer) {
 		rdp_debug_error(b, "rdp_rail_notify_app_list(): rdp_peer is not initalized\n");
@@ -4746,10 +4755,12 @@ rdp_rail_notify_app_list(void *rdp_backend,
 		    utf8_string_to_rail_string(app_list_data->appDesc, &associate_window_id.appDesc)) {
 			associate_window_id.flags |= RDPAPPLIST_FIELD_DESC;
 		}
-		applist_ctx->AssociateWindowId(applist_ctx, &associate_window_id);
+		status = applist_ctx->AssociateWindowId(applist_ctx, &associate_window_id);
 	Exit_associateWindowId:
 		free(associate_window_id.appId.string);
 		free(associate_window_id.appGroup.string);
+		free(associate_window_id.appExecPath.string);
+		free(associate_window_id.appDesc.string);
 	} else if (app_list_data->deleteAppId) {
 		RDPAPPLIST_DELETE_APPLIST_PDU delete_app_list = {};
 
@@ -4763,7 +4774,7 @@ rdp_rail_notify_app_list(void *rdp_backend,
 		    utf8_string_to_rail_string(app_list_data->appGroup, &delete_app_list.appGroup)) {
 			delete_app_list.flags |= RDPAPPLIST_FIELD_GROUP;
 		}
-		applist_ctx->DeleteApplicationList(applist_ctx, &delete_app_list);
+		status = applist_ctx->DeleteApplicationList(applist_ctx, &delete_app_list);
 	Exit_deletePath:
 		free(delete_app_list.appId.string);
 		free(delete_app_list.appGroup.string);
@@ -4773,7 +4784,7 @@ rdp_rail_notify_app_list(void *rdp_backend,
 		del_provider.flags = RDPAPPLIST_FIELD_PROVIDER;
 		if (app_list_data->appProvider &&
 		    utf8_string_to_rail_string(app_list_data->appProvider, &del_provider.appListProviderName))
-			applist_ctx->DeleteApplicationListProvider(applist_ctx, &del_provider);
+			status = applist_ctx->DeleteApplicationListProvider(applist_ctx, &del_provider);
 		free(del_provider.appListProviderName.string);
 	} else {
 		RDPAPPLIST_UPDATE_APPLIST_PDU update_app_list = {};
@@ -4834,7 +4845,7 @@ rdp_rail_notify_app_list(void *rdp_backend,
 			update_app_list.appIcon = &iconData;
 			update_app_list.flags |= RDPAPPLIST_FIELD_ICON;
 		}
-		applist_ctx->UpdateApplicationList(applist_ctx, &update_app_list);
+		status = applist_ctx->UpdateApplicationList(applist_ctx, &update_app_list);
 	Exit_updatePath:
 		free(iconData.iconBits);
 		free(update_app_list.appId.string);
@@ -4843,7 +4854,9 @@ rdp_rail_notify_app_list(void *rdp_backend,
 		free(update_app_list.appWorkingDir.string);
 		free(update_app_list.appDesc.string);
 	}
-	return true;
+	if (status != CHANNEL_RC_OK)
+		rdp_debug_error(b, "rdp_rail_notify_app_list: operation failed: %u\n", status);
+	return status == CHANNEL_RC_OK;
 }
 #endif /* HAVE_FREERDP_RDPAPPLIST_H */
 
