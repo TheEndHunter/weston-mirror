@@ -834,8 +834,16 @@ rdp_peer_context_free(freerdp_peer* client, RdpPeerContext* context)
 	rdp_destroy_dispatch_task_event_source(context);
 
 	/* clear the peer, in RAIL mode, this allows new peer to connect */
-	if (context->rdpBackend->rdp_peer == client)
+	if (context->rdpBackend->rdp_peer == client) {
+		struct rdp_output *output;
+
+		wl_list_for_each(output, &b->output_list, link) {
+			if (output->graphics_retry_timer)
+				wl_event_source_timer_update(output->graphics_retry_timer, 0);
+			output->graphics_retry_count = 0;
+		}
 		context->rdpBackend->rdp_peer = NULL;
+	}
 
 	if (context->item.flags & RDP_PEER_ACTIVATED) {
 		weston_seat_release_keyboard(context->item.seat);
