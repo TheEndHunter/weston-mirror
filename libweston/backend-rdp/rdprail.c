@@ -4957,7 +4957,7 @@ rdp_rail_backend_create(struct rdp_backend *b, struct weston_rdp_backend_config 
 		} else {
 			b->gfxredir_server_context_new = dlsym(b->libFreeRDPServer, "gfxredir_server_context_new");
 			b->gfxredir_server_context_free = dlsym(b->libFreeRDPServer, "gfxredir_server_context_free");
-			if (b->gfxredir_server_context_new && b->gfxredir_server_context_new) {
+			if (b->gfxredir_server_context_new && b->gfxredir_server_context_free) {
 				use_gfxredir = true;
 			} else {
 				rdp_debug(b, "libfreerdp-server%d.so doesn't support graphics redirection API.\n",

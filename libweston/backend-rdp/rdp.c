@@ -1071,7 +1071,10 @@ convert_rdp_keyboard_to_xkb_rule_names(
 	}
 
 	weston_log("%s: matching model=%s layout=%s variant=%s options=%s\n", __FUNCTION__,
-		xkbRuleNames->model, xkbRuleNames->layout, xkbRuleNames->variant, xkbRuleNames->options);
+		xkbRuleNames->model,
+		xkbRuleNames->layout ? xkbRuleNames->layout : "(default)",
+		xkbRuleNames->variant ? xkbRuleNames->variant : "(default)",
+		xkbRuleNames->options ? xkbRuleNames->options : "(default)");
 }
 
 static BOOL
