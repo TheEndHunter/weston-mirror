@@ -37,6 +37,7 @@
 #include <sys/utsname.h>
 
 #include <winpr/rpc.h>
+#include <winpr/string.h>
 
 #include <stdio.h>
 #include <wchar.h>
@@ -726,6 +727,16 @@ rail_client_ClientSysparam(RailServerContext *context, const RAIL_SYSPARAM_ORDER
 	return CHANNEL_RC_OK;
 }
 
+static bool
+rail_copy_appid(const char *src, WCHAR *dst, size_t capacity)
+{
+#if FREERDP_VERSION_MAJOR >= 3
+	return ConvertUtf8ToWChar(src, dst, capacity) >= 0;
+#else
+	return MultiByteToWideChar(CP_UTF8, 0, src, -1, dst, (int)capacity) > 0;
+#endif
+}
+
 static void
 rail_client_ClientGetAppidReq_callback(bool freeOnly, void *arg)
 {
@@ -738,8 +749,6 @@ rail_client_ClientGetAppidReq_callback(bool freeOnly, void *arg)
 	char appId[520] = {};
 	char imageName[520] = {};
 	pid_t pid;
-	size_t i;
-	unsigned short *p;
 	struct weston_surface *surface;
 
 	rdp_debug_verbose(b, "Client: ClientGetAppidReq: WindowId:0x%x\n",
@@ -779,19 +788,28 @@ rail_client_ClientGetAppidReq_callback(bool freeOnly, void *arg)
 			RAIL_GET_APPID_RESP_EX getAppIdRespEx = {};
 
 			getAppIdRespEx.windowID = getAppidReq->windowId;
-			for (i = 0, p = &getAppIdRespEx.applicationID[0]; appId[i] && i + 1 < sizeof(getAppIdRespEx.applicationID) / sizeof(getAppIdRespEx.applicationID[0]); i++, p++)
-				*p = (unsigned short)appId[i];
+			if (!rail_copy_appid(appId, getAppIdRespEx.applicationID,
+					    sizeof(getAppIdRespEx.applicationID) / sizeof(getAppIdRespEx.applicationID[0]))) {
+				rdp_debug_error(b, "RAIL application identity conversion failed\n");
+				goto Exit;
+			}
 			getAppIdRespEx.processId = (uint32_t) pid;
-			for (i = 0, p = &getAppIdRespEx.processImageName[0]; imageName[i] && i + 1 < sizeof(getAppIdRespEx.processImageName) / sizeof(getAppIdRespEx.processImageName[0]); i++, p++)
-				*p = (unsigned short)imageName[i];
+			if (!rail_copy_appid(imageName, getAppIdRespEx.processImageName,
+					    sizeof(getAppIdRespEx.processImageName) / sizeof(getAppIdRespEx.processImageName[0]))) {
+				rdp_debug_error(b, "RAIL application identity conversion failed\n");
+				goto Exit;
+			}
 			peer_ctx->rail_server_context->ServerGetAppidRespEx(peer_ctx->rail_server_context,
 									   &getAppIdRespEx);
 		} else {
 			RAIL_GET_APPID_RESP_ORDER getAppIdResp = {};
 
 			getAppIdResp.windowId = getAppidReq->windowId;
-			for (i = 0, p = &getAppIdResp.applicationId[0]; appId[i] && i + 1 < sizeof(getAppIdResp.applicationId) / sizeof(getAppIdResp.applicationId[0]); i++, p++)
-				*p = (unsigned short)appId[i];
+			if (!rail_copy_appid(appId, getAppIdResp.applicationId,
+					    sizeof(getAppIdResp.applicationId) / sizeof(getAppIdResp.applicationId[0]))) {
+				rdp_debug_error(b, "RAIL application identity conversion failed\n");
+				goto Exit;
+			}
 			peer_ctx->rail_server_context->ServerGetAppidResp(peer_ctx->rail_server_context,
 									 &getAppIdResp);
 		}
