@@ -4795,12 +4795,11 @@ shell_backend_get_app_id(void *shell_context, struct weston_surface *surface, ch
 		shsurf->shell->xwayland_surface_api = api;
 	}
 	if (api && api->is_xwayland_surface(surface)) {
+		is_wayland = false;
 		class_name = api->get_class_name(surface);
 		if (class_name) {
 			snprintf(app_id, app_id_size, "%s", class_name);
 			free(class_name);
-			/* app_id is from Xwayland */
-			is_wayland = false;
 		}
 	}
 	/* if not, obtain application id specified via wayland interface */
