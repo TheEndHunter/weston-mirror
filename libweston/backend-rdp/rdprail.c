@@ -3443,8 +3443,11 @@ rdp_rail_peer_activate(freerdp_peer* client)
 		if (++waitRetry > 10000) /* timeout after 100 sec. */
 			goto error_exit;
 		usleep(10000); /* wait 0.01 sec. */
-		client->CheckFileDescriptor(client);
-		WTSVirtualChannelManagerCheckFileDescriptor(peer_ctx->vcm);
+		if (!client->CheckFileDescriptor(client) ||
+		    !WTSVirtualChannelManagerCheckFileDescriptor(peer_ctx->vcm)) {
+			rdp_debug_error(b, "RAIL handshake connection failed.\n");
+			goto error_exit;
+		}
 	}
 
 	/* open Disp channel */
@@ -4067,13 +4070,22 @@ bool
 rdp_drdynvc_init(freerdp_peer *client)
 {
 	RdpPeerContext *peer_ctx = (RdpPeerContext *)client->context;
+	int waitRetry = 0;
+#if FREERDP_VERSION_MAJOR < 3
 	DrdynvcServerContext *vc_ctx;
+#endif
 
 	assert_compositor_thread(peer_ctx->rdpBackend);
 
-	/* Open Dynamic virtual channel */
+#if FREERDP_VERSION_MAJOR >= 3
+	/* The legacy server context Start is nonfunctional in FreeRDP 3.
+	 * The virtual channel manager owns the static DRDYNVC channel. */
+	if (!WTSVirtualChannelManagerIsChannelJoined(peer_ctx->vcm, "drdynvc")) {
+		rdp_debug_error(peer_ctx->rdpBackend, "DRDYNVC static channel not joined.\n");
+		return false;
+	}
+#else
 	vc_ctx = drdynvc_server_context_new(peer_ctx->vcm);
-
 	if (!vc_ctx)
 		return false;
 	if (vc_ctx->Start(vc_ctx) != CHANNEL_RC_OK) {
@@ -4081,37 +4093,27 @@ rdp_drdynvc_init(freerdp_peer *client)
 		return false;
 	}
 	peer_ctx->drdynvc_server_context = vc_ctx;
-
-	/* Force Dynamic virtual channel to exchange caps */
-#if FREERDP_VERSION_MAJOR >= 3
-	/* In FreeRDP 3 the initial drdynvc state may be other than NONE before
-	 * READY is reached (e.g. INITIALIZED); compare against READY directly. */
-	if (WTSVirtualChannelManagerGetDrdynvcState(peer_ctx->vcm) != DRDYNVC_STATE_READY) {
-#else
-	if (WTSVirtualChannelManagerGetDrdynvcState(peer_ctx->vcm) == DRDYNVC_STATE_NONE) {
 #endif
-		int waitRetry = 0;
 
-		client->activated = TRUE;
-		/* Wait reply to arrive from client */
-		while (WTSVirtualChannelManagerGetDrdynvcState(peer_ctx->vcm) != DRDYNVC_STATE_READY) {
-			if (++waitRetry > 10000) { /* timeout after 100 sec. */
-				rdp_drdynvc_destroy(peer_ctx);
-				return FALSE;
-			}
-			usleep(10000); /* wait 0.01 sec. */
-			client->CheckFileDescriptor(client);
-#if FREERDP_VERSION_MAJOR >= 3
-			/* FreeRDP 3 asserts on calling CheckFileDescriptor before drdynvc has joined */
-			if (WTSVirtualChannelManagerIsChannelJoined(peer_ctx->vcm, "drdynvc"))
-				WTSVirtualChannelManagerCheckFileDescriptor(peer_ctx->vcm);
-#else
-			WTSVirtualChannelManagerCheckFileDescriptor(peer_ctx->vcm);
-#endif
+	client->activated = TRUE;
+	while (WTSVirtualChannelManagerGetDrdynvcState(peer_ctx->vcm) != DRDYNVC_STATE_READY) {
+		if (++waitRetry > 10000) {
+			rdp_debug_error(peer_ctx->rdpBackend, "DRDYNVC negotiation timed out.\n");
+			goto error;
 		}
+		if (!WTSVirtualChannelManagerCheckFileDescriptor(peer_ctx->vcm) ||
+		    !client->CheckFileDescriptor(client)) {
+			rdp_debug_error(peer_ctx->rdpBackend, "DRDYNVC negotiation failed.\n");
+			goto error;
+		}
+		usleep(10000);
 	}
 
 	return true;
+
+error:
+	rdp_drdynvc_destroy(peer_ctx);
+	return false;
 }
 
 void
