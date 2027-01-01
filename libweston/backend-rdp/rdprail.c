@@ -3182,6 +3182,92 @@ rdp_rail_update_window_iter(void *element, void *data)
 				  (__atomic_load_n(&rail_state->pendingPresentation, __ATOMIC_ACQUIRE) != 0));
 }
 
+#ifdef HAVE_FREERDP_GFXREDIR_H
+struct gfxredir_window_order {
+	struct weston_surface **windows;
+	size_t count;
+	size_t capacity;
+	bool failed;
+	uint32_t output_id;
+};
+
+static void
+gfxredir_collect_window(void *element, void *data)
+{
+	struct gfxredir_window_order *order = data;
+	struct weston_surface *surface = element;
+
+	if (order->failed || !(surface->output_mask & (1u << order->output_id)))
+		return;
+	if (order->count == order->capacity) {
+		size_t capacity = order->capacity ? order->capacity * 2 : 16;
+		struct weston_surface **windows;
+
+		if (capacity < order->capacity || capacity > SIZE_MAX / sizeof(*windows)) {
+			order->failed = true;
+			return;
+		}
+		windows = realloc(order->windows, capacity * sizeof(*windows));
+		if (!windows) {
+			order->failed = true;
+			return;
+		}
+		order->windows = windows;
+		order->capacity = capacity;
+	}
+	order->windows[order->count++] = surface;
+}
+
+static int
+gfxredir_compare_window_id(const void *a, const void *b)
+{
+	struct weston_surface *const *sa = a;
+	struct weston_surface *const *sb = b;
+	const struct weston_surface_rail_state *ra = (*sa)->backend_state;
+	const struct weston_surface_rail_state *rb = (*sb)->backend_state;
+
+	return (ra->window_id > rb->window_id) - (ra->window_id < rb->window_id);
+}
+
+static void
+gfxredir_update_windows_fair(RdpPeerContext *peer_ctx,
+			     struct update_window_iter_data *iter_data)
+{
+	struct gfxredir_window_order order = { .output_id = iter_data->output_id };
+	size_t start = 0;
+
+	rdp_id_manager_for_each(&peer_ctx->windowId, gfxredir_collect_window, &order);
+	if (order.failed) {
+		free(order.windows);
+		rdp_id_manager_for_each(&peer_ctx->windowId, rdp_rail_update_window_iter, iter_data);
+		return;
+	}
+	if (!order.count) {
+		free(order.windows);
+		return;
+	}
+	qsort(order.windows, order.count, sizeof(*order.windows), gfxredir_compare_window_id);
+	while (start < order.count) {
+		struct weston_surface_rail_state *state = order.windows[start]->backend_state;
+		if (state->window_id > peer_ctx->gfxredirLastPresentedWindow)
+			break;
+		start++;
+	}
+	if (start == order.count)
+		start = 0;
+	for (size_t i = 0; i < order.count && !iter_data->updateFailed; i++) {
+		struct weston_surface *surface = order.windows[(start + i) % order.count];
+		struct weston_surface_rail_state *state = surface->backend_state;
+		unsigned int before = iter_data->pendingPresentations;
+
+		rdp_rail_update_window_iter(surface, iter_data);
+		if (iter_data->pendingPresentations > before)
+			peer_ctx->gfxredirLastPresentedWindow = state->window_id;
+	}
+	free(order.windows);
+}
+#endif
+
 static uint32_t
 rdp_insert_window_zorder_array(struct weston_view *view,
 			       uint32_t *windowIdArray,
@@ -3371,6 +3457,11 @@ rdp_rail_output_repaint(struct weston_output *output,
 			rdp_id_manager_for_each(&peer_ctx->windowId,
 						rdp_rail_count_pending_presentations,
 						&iter_data);
+#endif
+#ifdef HAVE_FREERDP_GFXREDIR_H
+		if (b->use_gfxredir)
+			gfxredir_update_windows_fair(peer_ctx, &iter_data);
+		else
 #endif
 		rdp_id_manager_for_each(&peer_ctx->windowId,
 					rdp_rail_update_window_iter,
