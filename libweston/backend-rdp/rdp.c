@@ -298,8 +298,19 @@ rdp_graphics_retry_handler(void *data)
 	struct rdp_output *output = data;
 	struct rdp_backend *b = to_rdp_backend(output->base.compositor);
 
-	if (output->base.enabled && b->rdp_peer)
+	output->graphics_retry_armed = false;
+	if (output->base.enabled && b->rdp_peer) {
+		freerdp_peer *client = b->rdp_peer;
+		RdpPeerContext *peer_ctx = (RdpPeerContext *)client->context;
+
+		if (peer_ctx->graphics_transport_failed) {
+			client->Disconnect(client);
+			freerdp_peer_context_free(client);
+			freerdp_peer_free(client);
+			return 0;
+		}
 		weston_output_schedule_repaint(&output->base);
+	}
 	return 0;
 }
 
@@ -520,6 +531,7 @@ rdp_output_enable(struct weston_output *base)
 	output->finish_frame_timer = wl_event_loop_add_timer(loop, finish_frame_handler, output);
 	output->graphics_retry_timer = wl_event_loop_add_timer(loop, rdp_graphics_retry_handler, output);
 	output->graphics_retry_count = 0;
+	output->graphics_retry_armed = false;
 
 	return 0;
 }
@@ -543,6 +555,7 @@ rdp_output_disable(struct weston_output *base)
 		output->graphics_retry_timer = NULL;
 	}
 	output->graphics_retry_count = 0;
+	output->graphics_retry_armed = false;
 	wl_event_source_remove(output->finish_frame_timer);
 
 	return 0;
@@ -841,6 +854,7 @@ rdp_peer_context_free(freerdp_peer* client, RdpPeerContext* context)
 			if (output->graphics_retry_timer)
 				wl_event_source_timer_update(output->graphics_retry_timer, 0);
 			output->graphics_retry_count = 0;
+	output->graphics_retry_armed = false;
 		}
 		context->rdpBackend->rdp_peer = NULL;
 	}
@@ -873,6 +887,9 @@ rdp_client_activity(int fd, uint32_t mask, void *data)
 	freerdp_peer* client = (freerdp_peer *)data;
 	RdpPeerContext *peerCtx = (RdpPeerContext *)client->context;
 	struct rdp_backend *rdpBackend = peerCtx->rdpBackend;
+
+	if (peerCtx->graphics_transport_failed)
+		goto out_clean;
 
 	if (!client->CheckFileDescriptor(client)) {
 		rdp_debug_error(rdpBackend, "unable to checkDescriptor for %p\n", client);
