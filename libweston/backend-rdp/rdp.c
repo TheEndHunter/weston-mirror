@@ -854,6 +854,11 @@ rdp_peer_context_free(freerdp_peer* client, RdpPeerContext* context)
 	if (!b)
 		goto free_codecs;
 	settings = client->context->settings;
+	context->disconnecting = true;
+	if (context->presentation_watchdog) {
+		wl_event_source_remove(context->presentation_watchdog);
+		context->presentation_watchdog = NULL;
+	}
 
 	/* While RDP client is disconnected, keep compositor sleep state */
 	weston_compositor_sleep(b->compositor);
@@ -918,6 +923,41 @@ free_codecs:
 	if (context->rfx_context)
 		rfx_context_free(context->rfx_context);
 	free(context->rfx_rects);
+}
+
+static int
+rdp_presentation_watchdog(void *data)
+{
+	RdpPeerContext *context = data;
+	freerdp_peer *client = context->item.peer;
+	int pending = rdp_rail_check_presentations(context);
+	context->presentation_watchdog_armed = false;
+
+	if (pending > 0 && !context->graphics_transport_failed &&
+	    rdp_arm_presentation_watchdog(context))
+		return 0;
+	if (!pending && !context->graphics_transport_failed)
+		return 0;
+
+	rdp_debug_error(context->rdpBackend, "Graphics presentation stalled or transport failed; reconnecting\n");
+	context->graphics_transport_failed = true;
+	client->Disconnect(client);
+	freerdp_peer_context_free(client);
+	freerdp_peer_free(client);
+	return 0;
+}
+
+bool
+rdp_arm_presentation_watchdog(RdpPeerContext *context)
+{
+	if (!context->presentation_watchdog) {
+		struct wl_event_loop *loop = wl_display_get_event_loop(context->rdpBackend->compositor->wl_display);
+		context->presentation_watchdog = wl_event_loop_add_timer(loop, rdp_presentation_watchdog, context);
+	}
+	if (!context->presentation_watchdog_armed)
+		context->presentation_watchdog_armed = context->presentation_watchdog &&
+			wl_event_source_timer_update(context->presentation_watchdog, 1000) == 0;
+	return context->presentation_watchdog_armed;
 }
 
 static int

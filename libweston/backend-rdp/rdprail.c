@@ -27,6 +27,7 @@
 
 #include <assert.h>
 #include <stdint.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
@@ -44,6 +45,7 @@
 #include <strings.h>
 
 #include "rdp.h"
+#include "rdp-buffer-geometry.h"
 
 #include "libweston-internal.h"
 #include "shared/xalloc.h"
@@ -1893,7 +1895,7 @@ Exit:
 }
 
 #ifdef HAVE_FREERDP_GFXREDIR_H
-static void
+static bool
 rdp_destroy_shared_buffer(struct weston_surface *surface)
 {
 	struct weston_compositor *compositor = surface->compositor;
@@ -1903,12 +1905,15 @@ rdp_destroy_shared_buffer(struct weston_surface *surface)
 	GfxRedirServerContext *redir_ctx = peer_ctx->gfxredir_server_context;
 
 	assert(b->use_gfxredir);
+	bool ok = true;
+	bool send = !peer_ctx->disconnecting && !peer_ctx->graphics_transport_failed;
 
 	if (rail_state->buffer_id) {
 		GFXREDIR_DESTROY_BUFFER_PDU destroyBuffer = {};
 
 		destroyBuffer.bufferId = rail_state->buffer_id;
-		redir_ctx->DestroyBuffer(redir_ctx, &destroyBuffer);
+		if (send && redir_ctx->DestroyBuffer(redir_ctx, &destroyBuffer) != CHANNEL_RC_OK)
+			ok = false;
 
 		rdp_id_manager_free_id(&peer_ctx->bufferId,
 				       rail_state->buffer_id);
@@ -1919,7 +1924,8 @@ rdp_destroy_shared_buffer(struct weston_surface *surface)
 		GFXREDIR_CLOSE_POOL_PDU closePool = {};
 
 		closePool.poolId = rail_state->pool_id;
-		redir_ctx->ClosePool(redir_ctx, &closePool);
+		if (send && ok && redir_ctx->ClosePool(redir_ctx, &closePool) != CHANNEL_RC_OK)
+			ok = false;
 
 		rdp_id_manager_free_id(&peer_ctx->poolId, rail_state->pool_id);
 		rail_state->pool_id = 0;
@@ -1928,6 +1934,7 @@ rdp_destroy_shared_buffer(struct weston_surface *surface)
 	rdp_free_shared_memory(b, &rail_state->shared_memory);
 
 	rail_state->surfaceBuffer = NULL;
+	return ok;
 }
 #endif /* HAVE_FREERDP_GFXREDIR_H */
 
@@ -1970,7 +1977,8 @@ rdp_rail_destroy_window(struct wl_listener *listener, void *data)
 		rail_state->isCursor = false;
 	} else {
 		if (rail_state->isWindowCreated) {
-			if (rail_state->surface_id || rail_state->buffer_id) {
+			if (!peer_ctx->disconnecting && !peer_ctx->graphics_transport_failed &&
+			    (rail_state->surface_id || rail_state->buffer_id)) {
 				/* When update is pending, need to wait reply from client */
 				/* TODO: Defer destroy to FreeRDP callback ? */
 				freerdp_peer *client = peer_ctx->rail_grfx_server_context->custom;
@@ -1982,9 +1990,10 @@ rdp_rail_destroy_window(struct wl_listener *listener, void *data)
 #endif
 				        __atomic_load_n(&peer_ctx->currentFrameId, __ATOMIC_ACQUIRE) != __atomic_load_n(&peer_ctx->acknowledgedFrameId, __ATOMIC_ACQUIRE) &&
 				        !__atomic_load_n(&peer_ctx->isAcknowledgedSuspended, __ATOMIC_ACQUIRE))) {
-					if (++waitRetry > 1000) { /* timeout after 10 sec. */
+					if (++waitRetry > 100) { /* bounded wait: 1 second */
 						rdp_debug_error(b, "%s: update is still pending in client side (windowId:0x%x)\n",
 								__func__, window_id);
+						peer_ctx->graphics_transport_failed = true;
 						break;
 					}
 					usleep(10000); /* wait 0.01 sec. */
@@ -1992,16 +2001,18 @@ rdp_rail_destroy_window(struct wl_listener *listener, void *data)
 					    !WTSVirtualChannelManagerCheckFileDescriptor(peer_ctx->vcm)) {
 						rdp_debug_error(b, "%s: transport failed while waiting for windowId:0x%x\n",
 								__func__, window_id);
+						peer_ctx->graphics_transport_failed = true;
 						break;
 					}
 				}
 			}
 
 #ifdef HAVE_FREERDP_GFXREDIR_H
-			if (b->use_gfxredir)
-				rdp_destroy_shared_buffer(surface);
+			if (b->use_gfxredir && !rdp_destroy_shared_buffer(surface))
+				peer_ctx->graphics_transport_failed = true;
 #endif /* HAVE_FREERDP_GFXREDIR_H */
 
+			if (!peer_ctx->disconnecting && !peer_ctx->graphics_transport_failed) {
 			window_order_info.windowId = window_id;
 			window_order_info.fieldFlags = WINDOW_ORDER_TYPE_WINDOW |
 						       WINDOW_ORDER_STATE_DELETED;
@@ -2012,6 +2023,7 @@ rdp_rail_destroy_window(struct wl_listener *listener, void *data)
 			update->window->WindowDelete(update->context,
 						     &window_order_info);
 			update->EndPaint(update->context);
+			}
 
 			if (rail_state->surface_id) {
 				RDPGFX_DELETE_SURFACE_PDU deleteSurface = {};
@@ -2020,7 +2032,9 @@ rdp_rail_destroy_window(struct wl_listener *listener, void *data)
 						  rail_state->surface_id, window_id);
 
 				deleteSurface.surfaceId = (uint16_t)rail_state->surface_id;
-				gfx_ctx->DeleteSurface(gfx_ctx, &deleteSurface);
+				if (!peer_ctx->disconnecting && !peer_ctx->graphics_transport_failed &&
+				    gfx_ctx->DeleteSurface(gfx_ctx, &deleteSurface) != CHANNEL_RC_OK)
+					peer_ctx->graphics_transport_failed = true;
 
 				rdp_id_manager_free_id(&peer_ctx->surfaceId,
 						       rail_state->surface_id);
@@ -2029,6 +2043,8 @@ rdp_rail_destroy_window(struct wl_listener *listener, void *data)
 			rail_state->isWindowCreated = FALSE;
 		}
 	}
+	if (peer_ctx->graphics_transport_failed && !peer_ctx->disconnecting)
+		rdp_arm_presentation_watchdog(peer_ctx);
 	pixman_region32_fini(&rail_state->damage);
 
 	rdp_id_manager_free_id(&peer_ctx->windowId, window_id);
@@ -2676,7 +2692,7 @@ rdp_rail_update_window(struct weston_surface *surface,
 		BOOL isBufferSizeChanged = FALSE;
 		float scaleFactorWidth = 1.0f, scaleFactorHeight = 1.0f;
 		int damage_width, damage_height;
-		int copy_buffer_stride, copy_buffer_size;
+		int copy_buffer_stride = 0, copy_buffer_size = 0;
 		int copy_buffer_width, copy_buffer_height;
 		int client_buffer_width, client_buffer_height;
 		int content_buffer_width, content_buffer_height;
@@ -2708,8 +2724,13 @@ rdp_rail_update_window(struct weston_surface *surface,
 		/* this can be shared memory buffer or grfx channel surface */
 		copy_buffer_width = content_buffer_window_geometry.width;
 		copy_buffer_height = content_buffer_window_geometry.height;
-		copy_buffer_stride = copy_buffer_width * bufferBpp;
-		copy_buffer_size = ((copy_buffer_stride * copy_buffer_height) + page_size - 1) & ~(page_size - 1);
+		if (copy_buffer_width && copy_buffer_height &&
+		    !rdp_buffer_layout(copy_buffer_width, copy_buffer_height, page_size,
+				       &copy_buffer_stride, &copy_buffer_size)) {
+			rdp_debug_error(b, "Invalid RDP buffer geometry %dx%d\n",
+					copy_buffer_width, copy_buffer_height);
+			return RDP_WINDOW_UPDATE_LOCAL_ERROR;
+		}
 
 		if (content_buffer_width && content_buffer_height &&
 		    copy_buffer_width && copy_buffer_height) {
@@ -2740,13 +2761,15 @@ rdp_rail_update_window(struct weston_surface *surface,
 					assert((__atomic_load_n(&rail_state->pendingPresentation, __ATOMIC_ACQUIRE) != 0) == FALSE);
 
 					if (rail_state->surfaceBuffer) {
-						rdp_destroy_shared_buffer(surface);
+						if (!rdp_destroy_shared_buffer(surface))
+							return RDP_WINDOW_UPDATE_TRANSPORT_ERROR;
 						/* at window resize, reset name as old name might still be referenced by client */
 						rail_state->shared_memory.name[0] = '\0';
 					}
 					assert(rail_state->surfaceBuffer == NULL);
 					assert(rail_state->shared_memory.addr == NULL);
 					rail_state->shared_memory.size = copy_buffer_size;
+					UINT resource_status = CHANNEL_RC_NO_MEMORY;
 					if (rdp_allocate_shared_memory(b, &rail_state->shared_memory)) {
 						uint32_t new_pool_id = 0;
 
@@ -2766,9 +2789,11 @@ rdp_rail_update_window(struct weston_surface *surface,
 							open_pool.sectionNameLength = RDP_SHARED_MEMORY_NAME_SIZE + 1;
 							open_pool.sectionName = section_name;
 
-							if (redir_ctx->OpenPool(redir_ctx, &open_pool) == 0) {
+							resource_status = redir_ctx->OpenPool(redir_ctx, &open_pool);
+							if (resource_status == CHANNEL_RC_OK) {
 								uint32_t new_buffer_id = 0;
 								rail_state->pool_id = new_pool_id;
+								resource_status = CHANNEL_RC_NO_MEMORY;
 
 								if (rdp_id_manager_allocate_id(&peer_ctx->bufferId, (void *)surface, &new_buffer_id)) {
 									GFXREDIR_CREATE_BUFFER_PDU create_buffer = {};
@@ -2780,7 +2805,8 @@ rdp_rail_update_window(struct weston_surface *surface,
 									create_buffer.width = copy_buffer_width;
 									create_buffer.height = copy_buffer_height;
 									create_buffer.format = GFXREDIR_BUFFER_PIXEL_FORMAT_ARGB_8888;
-									if (redir_ctx->CreateBuffer(redir_ctx, &create_buffer) == 0) {
+									resource_status = redir_ctx->CreateBuffer(redir_ctx, &create_buffer);
+									if (resource_status == CHANNEL_RC_OK) {
 										rail_state->surfaceBuffer = rail_state->shared_memory.addr;
 										rail_state->buffer_id = create_buffer.bufferId;
 										rail_state->bufferWidth = copy_buffer_width;
@@ -2793,9 +2819,18 @@ rdp_rail_update_window(struct weston_surface *surface,
 								rdp_id_manager_free_id(&peer_ctx->poolId, new_pool_id);
 							}
 						}
-						/* if failed, clean up */
-						if (!rail_state->surfaceBuffer)
-							rdp_destroy_shared_buffer(surface);
+						/* Do not clear damage or reuse IDs after an uncertain channel write. */
+						if (!rail_state->surfaceBuffer) {
+							if (resource_status != CHANNEL_RC_NO_MEMORY)
+								peer_ctx->graphics_transport_failed = true;
+							if (!rdp_destroy_shared_buffer(surface))
+								resource_status = ERROR_INTERNAL_ERROR;
+						}
+					}
+					if (!rail_state->surfaceBuffer) {
+						rail_state->shared_memory.name[0] = 0;
+						return resource_status == CHANNEL_RC_NO_MEMORY ?
+							RDP_WINDOW_UPDATE_RETRYABLE_ERROR : RDP_WINDOW_UPDATE_TRANSPORT_ERROR;
 					}
 				} else {
 #else
@@ -2825,7 +2860,12 @@ rdp_rail_update_window(struct weston_surface *surface,
 							rail_state->surface_id = new_surface_id;
 							rail_state->bufferWidth = copy_buffer_width;
 							rail_state->bufferHeight = copy_buffer_height;
+						} else {
+							rdp_id_manager_free_id(&peer_ctx->surfaceId, new_surface_id);
+							return RDP_WINDOW_UPDATE_TRANSPORT_ERROR;
 						}
+					} else {
+						return RDP_WINDOW_UPDATE_TRANSPORT_ERROR;
 					}
 				}
 				rail_state->forceRecreateSurface = false;
@@ -2891,8 +2931,22 @@ rdp_rail_update_window(struct weston_surface *surface,
 				int copy_damage_y1 = (float)(damage_box.y1 - content_buffer_window_geometry.y) * scaleFactorHeight;
 				int copy_damage_width = (float)damage_width * scaleFactorWidth;
 				int copy_damage_height = (float)damage_height * scaleFactorHeight;
-				int copyStartOffset = copy_damage_x1 * bufferBpp + copy_damage_y1 * copy_buffer_stride;
+				size_t copyStartOffset;
+				if (!rdp_buffer_region(copy_buffer_width, copy_buffer_height,
+					copy_buffer_stride, copy_buffer_size, copy_damage_x1,
+					copy_damage_y1, copy_damage_width, copy_damage_height,
+					&copyStartOffset))
+					return RDP_WINDOW_UPDATE_LOCAL_ERROR;
 				BYTE *copy_buffer_bits = (BYTE *)(rail_state->surfaceBuffer) + copyStartOffset;
+				size_t remaining = (size_t)copy_buffer_size - copyStartOffset;
+				/* Pixman requires a full stride for the last row. For a partial
+				 * bottom-right update, copy packed rows through a scratch buffer. */
+				bool packed = (size_t)copy_damage_height > remaining / copy_buffer_stride;
+				size_t target_stride = packed ? (size_t)copy_damage_width * 4 : copy_buffer_stride;
+				size_t target_size = packed ? target_stride * copy_damage_height : remaining;
+				BYTE *target = packed ? malloc(target_size) : copy_buffer_bits;
+				if (!target)
+					return RDP_WINDOW_UPDATE_RETRYABLE_ERROR;
 				GfxRedirServerContext *redir_ctx;
 				redir_ctx = peer_ctx->gfxredir_server_context;
 
@@ -2912,9 +2966,9 @@ rdp_rail_update_window(struct weston_surface *surface,
 						  scaleFactorHeight);
 
 				if (weston_surface_copy_content(surface,
-								copy_buffer_bits,
-								copy_buffer_size,
-								copy_buffer_stride,
+								target,
+								target_size,
+								target_stride,
 								copy_damage_width,
 								copy_damage_height,
 								damage_box.x1,
@@ -2934,7 +2988,15 @@ rdp_rail_update_window(struct weston_surface *surface,
 							damage_height,
 							content_buffer_width,
 							content_buffer_height);
-					return -1;
+					if (packed)
+						free(target);
+					return RDP_WINDOW_UPDATE_LOCAL_ERROR;
+				}
+				if (packed) {
+					for (int row = 0; row < copy_damage_height; row++)
+						memcpy(copy_buffer_bits + (size_t)row * copy_buffer_stride,
+						       target + (size_t)row * target_stride, target_stride);
+					free(target);
 				}
 
 				GFXREDIR_PRESENT_BUFFER_PDU present_buffer = {};
@@ -2967,6 +3029,11 @@ rdp_rail_update_window(struct weston_surface *surface,
 					present_buffer.opaqueRects = NULL;
 				}
 
+				/* Arm the ACK watchdog before exposing the buffer. */
+				struct timespec now;
+				if (clock_gettime(CLOCK_MONOTONIC, &now) < 0 || !rdp_arm_presentation_watchdog(peer_ctx))
+					return RDP_WINDOW_UPDATE_TRANSPORT_ERROR;
+				rail_state->pendingPresentationSinceMs = (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 				/* Publish the ID before the client can acknowledge the send. */
 				uint64_t token = (uint64_t)present_buffer.presentId + 1;
 				__atomic_store_n(&rail_state->pendingPresentation, token, __ATOMIC_RELEASE);
@@ -3176,8 +3243,9 @@ rdp_rail_update_window(struct weston_surface *surface,
 					.targetHeight = client_buffer_height,
 				};
 
-				gfx_ctx->MapSurfaceToScaledWindow(gfx_ctx,
-								  &mapSurfaceToScaledWindow);
+				if (gfx_ctx->MapSurfaceToScaledWindow(gfx_ctx,
+								  &mapSurfaceToScaledWindow) != CHANNEL_RC_OK)
+					return RDP_WINDOW_UPDATE_TRANSPORT_ERROR;
 				rail_state->bufferScaleFactorWidth = scaleFactorWidth;
 				rail_state->bufferScaleFactorHeight = scaleFactorHeight;
 			}
@@ -3189,7 +3257,9 @@ rdp_rail_update_window(struct weston_surface *surface,
 				rdp_debug_verbose(b, "DeleteSurface(surfaceId:0x%x for windowId:0x%x)\n",
 						  old_surface_id, window_id);
 				deleteSurface.surfaceId = (uint16_t)old_surface_id;
-				gfx_ctx->DeleteSurface(gfx_ctx, &deleteSurface);
+				if (gfx_ctx->DeleteSurface(gfx_ctx, &deleteSurface) != CHANNEL_RC_OK)
+					return RDP_WINDOW_UPDATE_TRANSPORT_ERROR;
+				rdp_id_manager_free_id(&peer_ctx->surfaceId, old_surface_id);
 			}
 		}
 	}
@@ -3212,6 +3282,45 @@ rdp_rail_count_pending_presentations(void *element, void *data)
 		iter_data->pendingPresentations++;
 }
 #endif
+
+#ifdef HAVE_FREERDP_GFXREDIR_H
+struct rdp_pending_check {
+	uint64_t now;
+	int pending;
+};
+static void
+rdp_rail_check_pending_window(void *element, void *data)
+{
+	struct weston_surface *surface = element;
+	struct weston_surface_rail_state *state = surface->backend_state;
+	struct rdp_pending_check *check = data;
+
+	if (!state || !__atomic_load_n(&state->pendingPresentation, __ATOMIC_ACQUIRE))
+		return;
+	if (check->now - state->pendingPresentationSinceMs >= 5000)
+		check->pending = -1;
+	else if (!check->pending)
+		check->pending = 1;
+}
+#endif
+
+int
+rdp_rail_check_presentations(RdpPeerContext *context)
+{
+#ifdef HAVE_FREERDP_GFXREDIR_H
+	struct timespec now;
+	if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+		return -1;
+	struct rdp_pending_check check = {
+		.now = (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000,
+	};
+	rdp_id_manager_for_each(&context->windowId, rdp_rail_check_pending_window, &check);
+	return check.pending;
+#else
+	(void)context;
+	return 0;
+#endif
+}
 
 static void
 rdp_rail_update_window_iter(void *element, void *data)
