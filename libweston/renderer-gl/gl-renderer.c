@@ -2808,6 +2808,7 @@ gl_renderer_surface_copy_content(struct weston_surface *surface,
 	GLfloat texcoords[8];
 	GLint max_texture_size = 0;
 	GLuint fbo = 0, tex = 0;
+	bool drew = false;
 	int ret = -1;
 
 	if (!stride && target_width > 0 && (size_t)target_width <= SIZE_MAX / 4)
@@ -2891,6 +2892,7 @@ gl_renderer_surface_copy_content(struct weston_surface *surface,
 	glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, texcoords);
 	glEnableVertexAttribArray(1);
 	glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+	drew = true;
 	glDisableVertexAttribArray(1);
 	glDisableVertexAttribArray(0);
 
@@ -2911,6 +2913,10 @@ gl_renderer_surface_copy_content(struct weston_surface *surface,
 		gl_readback_swap_rb(target, stride, target_width, target_height);
 	ret = 0;
 out:
+	/* A failed readback does not guarantee that an earlier draw has
+	 * finished accessing the imported image. Drain before releasing it. */
+	if (ret < 0 && drew)
+		glFinish();
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	glDeleteFramebuffers(1, &fbo);
 	glDeleteTextures(1, &tex);
@@ -3666,7 +3672,16 @@ gl_renderer_display_create(struct weston_compositor *ec,
 fail_with_error:
 	gl_renderer_print_egl_error_state();
 fail_terminate:
+	/* EGL extension setup may already have bound the Wayland display.
+	 * Undo that binding before returning to the Pixman fallback. */
+	if (gr->has_bind_display)
+		gr->unbind_display(gr->egl_display, ec->wl_display);
+	if (eglGetCurrentContext() == gr->egl_context &&
+	    gr->egl_context != EGL_NO_CONTEXT)
+		eglMakeCurrent(gr->egl_display, EGL_NO_SURFACE,
+			       EGL_NO_SURFACE, EGL_NO_CONTEXT);
 	eglTerminate(gr->egl_display);
+	eglReleaseThread();
 fail:
 	free(gr);
 	ec->renderer = NULL;
