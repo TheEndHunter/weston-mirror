@@ -210,6 +210,9 @@ struct rdp_peer_context {
 
 	struct rdp_backend *rdpBackend;
 	bool graphics_transport_failed;
+	bool disconnecting;
+	struct wl_event_source *presentation_watchdog;
+	bool presentation_watchdog_armed;
 	unsigned int graphics_retry_count;
 	struct wl_event_source *events[MAX_FREERDP_FDS+1]; // +1 for WTSVirtualChannelManagerGetFileDescriptor
 	RFX_CONTEXT *rfx_context;
@@ -390,6 +393,8 @@ bool rdp_rail_peer_activate(freerdp_peer *client);
 void rdp_rail_sync_window_status(freerdp_peer *client);
 bool rdp_rail_peer_init(freerdp_peer *client, RdpPeerContext *peerCtx);
 void rdp_rail_peer_context_free(freerdp_peer *client, RdpPeerContext *context);
+bool rdp_arm_presentation_watchdog(RdpPeerContext *context);
+int rdp_rail_check_presentations(RdpPeerContext *context);
 void rdp_rail_output_repaint(struct weston_output *output, pixman_region32_t *damage);
 bool rdp_drdynvc_init(freerdp_peer *client);
 void rdp_drdynvc_destroy(RdpPeerContext *context);

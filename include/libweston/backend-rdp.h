@@ -250,6 +250,7 @@ struct weston_surface_rail_state {
 	bool error;
 	/* Zero means idle; otherwise the 32-bit presentation ID plus one. */
 	uint64_t pendingPresentation;
+	uint64_t pendingPresentationSinceMs; /* compositor thread only */
 	bool isFirstUpdateDone;
 	void *get_label;
 	int taskbarButton;

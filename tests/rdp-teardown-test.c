@@ -135,3 +135,19 @@ ZUC_TEST(rdp_teardown, pixman_readback_target)
 	ZUC_ASSERT_FALSE(pixman_copy_target_valid(NULL, sizeof(buffer), 16, 4, 4));
 	ZUC_ASSERT_FALSE(pixman_copy_target_valid(buffer, sizeof(buffer), 16, 4, 0));
 }
+
+#include "../libweston/backend-rdp/rdp-buffer-geometry.h"
+ZUC_TEST(rdp_teardown, buffer_geometry_bounds)
+{
+	int stride, size;
+	size_t offset;
+	ZUC_ASSERT_TRUE(rdp_buffer_layout(1024, 1024, 4096, &stride, &size));
+	ZUC_ASSERT_EQ(4096, stride);
+	ZUC_ASSERT_EQ(4194304, size);
+	ZUC_ASSERT_TRUE(rdp_buffer_region(1024, 1024, stride, size, 1023, 1023, 1, 1, &offset));
+	ZUC_ASSERT_EQ((size_t)size - 4, offset);
+	ZUC_ASSERT_FALSE(rdp_buffer_region(1024, 1024, stride, size, 1023, 1023, 2, 1, &offset));
+	ZUC_ASSERT_FALSE(rdp_buffer_layout(INT_MAX, INT_MAX, 4096, &stride, &size));
+	ZUC_ASSERT_FALSE(rdp_buffer_layout(65535, 65535, 4096, &stride, &size));
+	ZUC_ASSERT_FALSE(rdp_buffer_layout(1024, 1024, -1, &stride, &size));
+}

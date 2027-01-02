@@ -124,7 +124,7 @@ BOOL
 rdp_allocate_shared_memory(struct rdp_backend *b, struct weston_rdp_shared_memory *shared_memory)
 {
 	int fd = -1;
-	void *addr = NULL;
+	void *addr = MAP_FAILED;
         // + 1 for '/' and + 1 for NULL.
 	char path[b->shared_memory_mount_path_size + 1 + RDP_SHARED_MEMORY_NAME_SIZE + 1];
 
@@ -144,12 +144,13 @@ rdp_allocate_shared_memory(struct rdp_backend *b, struct weston_rdp_shared_memor
 				__func__, strerror(errno));
 			goto error_exit;
 		}
-		if (read(fd_uuid, &shared_memory->name[1], 32 + 4) < 0) {
+		ssize_t got = read(fd_uuid, &shared_memory->name[1], 32 + 4);
+		close(fd_uuid);
+		if (got != 32 + 4) {
 			rdp_debug_error(b, "%s: read uuid failed with error %s\n",
 				__func__, strerror(errno));
 			goto error_exit;
 		}
-		close(fd_uuid);
 		shared_memory->name[0] = '{';
 		shared_memory->name[RDP_SHARED_MEMORY_NAME_SIZE - 1] = '}';
 		shared_memory->name[RDP_SHARED_MEMORY_NAME_SIZE] = '\0';
@@ -166,7 +167,7 @@ rdp_allocate_shared_memory(struct rdp_backend *b, struct weston_rdp_shared_memor
 	strcat(path, "/");
 	strcat(path, shared_memory->name);
 
-	fd = open(path, O_CREAT | O_RDWR | O_EXCL, S_IWUSR | S_IRUSR);
+	fd = open(path, O_CREAT | O_RDWR | O_EXCL | O_CLOEXEC, S_IWUSR | S_IRUSR);
 	if (fd < 0) {
 		rdp_debug_error(b, "%s: Failed to open \"%s\" with error: %s\n",
 			__func__, path, strerror(errno));
@@ -196,10 +197,10 @@ rdp_allocate_shared_memory(struct rdp_backend *b, struct weston_rdp_shared_memor
 
 error_exit:
 
-	if (fd > 0)
+	if (fd >= 0)
 		close(fd);
 
-	if (addr)
+	if (addr != MAP_FAILED)
 		munmap(addr, shared_memory->size);
 
 	shared_memory->fd = -1;
@@ -218,12 +219,13 @@ rdp_free_shared_memory(struct rdp_backend *b, struct weston_rdp_shared_memory *s
 	if (shared_memory->addr) {
 		munmap(shared_memory->addr, shared_memory->size);
 		shared_memory->addr = NULL;
+		if (shared_memory->fd >= 0)
+			close(shared_memory->fd);
 	}
-
-	if (shared_memory->fd > 0) {
-		close(shared_memory->fd);
-		shared_memory->fd = -1;
-	}
+	/* A zero-initialized, never allocated mapping does not own fd 0. */
+	shared_memory->fd = -1;
+	shared_memory->size = 0;
+	shared_memory->name[0] = 0;
 }
 #endif // HAVE_FREERDP_GFXREDIR_H
 
