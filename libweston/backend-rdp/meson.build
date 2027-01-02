@@ -55,6 +55,11 @@ deps_rdp = [
 	dep_rdpapplist,
 ]
 
+# EGL renderer is a runtime-loaded module; only require its headers in GL builds.
+if get_option('renderer-gl')
+	deps_rdp += [dependency('egl'), dep_libdrm_headers]
+endif
+
 dep_openssl = dependency('openssl', version: '>= 1.1.1', required: false)
 if dep_openssl.found()
 	config_h.set('HAVE_OPENSSL', '1')

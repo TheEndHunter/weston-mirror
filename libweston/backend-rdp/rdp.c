@@ -30,6 +30,7 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <errno.h>
 #include <linux/input.h>
 
@@ -57,6 +58,13 @@
 #include <libweston/libweston.h>
 #include <libweston/backend-rdp.h>
 #include "pixman-renderer.h"
+#include "linux-dmabuf.h"
+#include "linux-explicit-synchronization.h"
+#ifdef ENABLE_EGL
+#include <drm_fourcc.h>
+#include "renderer-gl/gl-renderer.h"
+#include "shared/weston-egl-ext.h"
+#endif
 #include "shared/xalloc.h"
 
 #if HAVE_OPENSSL
@@ -274,6 +282,10 @@ rdp_peer_refresh_region(pixman_region32_t *region, freerdp_peer *peer)
 	struct rdp_output *output = rdp_get_first_output(context->rdpBackend);
 	rdpSettings *settings = peer->context->settings;
 
+	/* A HiDef-only GL peer has no desktop shadow buffer. */
+	if (!output || !output->shadow_surface)
+		return;
+
 	if (freerdp_settings_get_bool(settings, FreeRDP_RemoteFxCodec))
 		rdp_peer_refresh_rfx(region, output->shadow_surface, peer);
 	else if (freerdp_settings_get_bool(settings, FreeRDP_NSCodec))
@@ -446,7 +458,7 @@ rdp_output_set_mode(struct weston_output *base, struct weston_mode *mode)
 	base->current_mode = cur;
 	base->native_mode = cur;
 
-	if (b->rdp_peer && freerdp_settings_get_bool(b->rdp_peer->context->settings, FreeRDP_HiDefRemoteApp))
+	if (b->gpu_import || (b->rdp_peer && freerdp_settings_get_bool(b->rdp_peer->context->settings, FreeRDP_HiDefRemoteApp)))
 		return;
 
 	if (base->enabled) {
@@ -530,7 +542,7 @@ rdp_output_enable(struct weston_output *base)
 	if (b->rdp_peer && freerdp_settings_get_bool(b->rdp_peer->context->settings, FreeRDP_HiDefRemoteApp))
 		HiDefRemoteApp = true;
 
-	if (!HiDefRemoteApp) {
+	if (!HiDefRemoteApp && !b->gpu_import) {
 		output->shadow_surface = pixman_image_create_bits(PIXMAN_x8r8g8b8,
 								  output->base.current_mode->width,
 								  output->base.current_mode->height,
@@ -1245,6 +1257,16 @@ xf_peer_activate(freerdp_peer* client)
 	b = peerCtx->rdpBackend;
 	peersItem = &peerCtx->item;
 	settings = client->context->settings;
+
+	/* This renderer only supplies per-window readback, not a desktop
+	 * framebuffer. Reject desktop peers instead of using Pixman state
+	 * with a GL renderer. */
+	if (b->gpu_import &&
+	    (!freerdp_settings_get_bool(settings, FreeRDP_RemoteApplicationMode) ||
+	     !freerdp_settings_get_bool(settings, FreeRDP_HiDefRemoteApp))) {
+		rdp_debug_error(b, "Experimental GPU import requires HiDef RAIL\n");
+		return FALSE;
+	}
 
 	if (!freerdp_settings_get_bool(settings, FreeRDP_SurfaceCommandsEnabled)) {
 		rdp_debug_error(b, "client doesn't support required SurfaceCommands\n");
@@ -2386,6 +2408,61 @@ static int use_vsock_fd(int port)
 
 extern char **environ; /* defined by libc */
 
+static bool
+rdp_renderer_requested(void)
+{
+	const char *gpu = getenv("WSLG_RDP_GPU_IMPORT");
+	const char *desktop = getenv("WSL2_WESTON_SHELL_DESKTOP");
+
+	return gpu && strcmp(gpu, "1") == 0 &&
+	       !(desktop && (strcasecmp(desktop, "true") == 0 ||
+	                    strcmp(desktop, "1") == 0));
+}
+
+static int
+rdp_renderer_init(struct rdp_backend *b)
+{
+	struct weston_compositor *ec = b->compositor;
+
+	if (rdp_renderer_requested()) {
+#ifdef ENABLE_EGL
+		static const uint32_t formats[] = { DRM_FORMAT_XRGB8888, DRM_FORMAT_ARGB8888 };
+		const struct gl_renderer_display_options options = {
+			.egl_platform = EGL_PLATFORM_SURFACELESS_MESA,
+			.egl_native_display = EGL_DEFAULT_DISPLAY,
+			.egl_surface_type = EGL_PBUFFER_BIT,
+			.drm_formats = formats,
+			.drm_formats_count = ARRAY_LENGTH(formats),
+		};
+		struct gl_renderer_interface *glri =
+			weston_load_module("gl-renderer.so", "gl_renderer_interface");
+		uint32_t capabilities = ec->capabilities;
+		pixman_format_code_t read_format = ec->read_format;
+
+		if (glri && glri->display_create(ec, &options) == 0) {
+			b->gpu_import = true;
+			/* Do not expose a protocol the active EGL driver cannot
+			 * import. No direct-display/scanout support is advertised. */
+			if (ec->renderer->import_dmabuf &&
+			    linux_dmabuf_setup(ec) < 0)
+				return -1;
+			if ((ec->capabilities & WESTON_CAP_EXPLICIT_SYNC) &&
+			    linux_explicit_synchronization_setup(ec) < 0)
+				return -1;
+			rdp_debug_error(b, "RDP GPU import: EGL renderer, dmabuf=%d, explicit-sync=%d (RAIL readback)\n",
+					ec->renderer->import_dmabuf != NULL,
+					!!(ec->capabilities & WESTON_CAP_EXPLICIT_SYNC));
+			return 0;
+		}
+		ec->capabilities = capabilities;
+		ec->read_format = read_format;
+#endif
+		rdp_debug_error(b, "RDP GPU import: EGL initialization failed or unavailable; using Pixman\n");
+	}
+
+	return pixman_renderer_init(ec);
+}
+
 static struct rdp_backend *
 rdp_backend_create(struct weston_compositor *compositor,
 		   struct weston_rdp_backend_config *config)
@@ -2496,7 +2573,7 @@ rdp_backend_create(struct weston_compositor *compositor,
 	if (weston_compositor_set_presentation_clock_software(compositor) < 0)
 		goto err_compositor;
 
-	if (pixman_renderer_init(compositor) < 0)
+	if (rdp_renderer_init(b) < 0)
 		goto err_compositor;
 
 	if (rdp_head_create(compositor, TRUE, NULL) == NULL)
