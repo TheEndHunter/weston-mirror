@@ -225,6 +225,9 @@ struct weston_rdp_shared_memory {
 struct weston_surface_rail_state {
 	struct wl_listener destroy_listener;
 	struct wl_listener repaint_listener;
+	struct wl_listener gpu_commit_listener;
+	struct wl_event_source *gpu_fence_source;
+	int gpu_fence_fd;
 	uint32_t window_id;
 	struct weston_rdp_rail_window_pos pos;
 	struct weston_rdp_rail_window_pos clientPos;

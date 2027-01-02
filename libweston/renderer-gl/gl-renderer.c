@@ -45,6 +45,7 @@
 #include "timeline.h"
 
 #include "gl-renderer.h"
+#include "gl-readback-layout.h"
 #include "gl-renderer-internal.h"
 #include "vertex-clipping.h"
 #include "linux-dmabuf.h"
@@ -186,6 +187,7 @@ struct gl_surface_state {
 	struct weston_buffer_release_reference buffer_release_ref;
 	enum buffer_type buffer_type;
 	int pitch; /* in pixels */
+	int content_width; /* visible pixels, excluding SHM row padding */
 	int height; /* in pixels */
 	bool y_inverted;
 	bool direct_display;
@@ -382,6 +384,8 @@ dmabuf_image_create(void)
 	struct dmabuf_image *img;
 
 	img = zalloc(sizeof *img);
+	if (!img)
+		return NULL;
 	wl_list_init(&img->link);
 
 	return img;
@@ -1531,6 +1535,9 @@ gl_renderer_read_pixels(struct weston_output *output,
 	GLenum gl_format;
 	struct gl_output_state *go = get_output_state(output);
 
+	if (!go)
+		return -1;
+
 	x += go->borders[GL_RENDERER_BORDER_LEFT].width;
 	y += go->borders[GL_RENDERER_BORDER_BOTTOM].height;
 
@@ -1568,7 +1575,7 @@ static GLenum gl_format_from_internal(GLenum internal_format)
 }
 
 static void
-gl_renderer_flush_damage(struct weston_surface *surface)
+gl_renderer_flush_damage_internal(struct weston_surface *surface, bool force)
 {
 	struct gl_renderer *gr = get_renderer(surface->compositor);
 	struct gl_surface_state *gs = get_surface_state(surface);
@@ -1582,7 +1589,7 @@ gl_renderer_flush_damage(struct weston_surface *surface)
 	pixman_region32_union(&gs->texture_damage,
 			      &gs->texture_damage, &surface->damage);
 
-	if (!buffer)
+	if (!buffer || gs->buffer_type != BUFFER_TYPE_SHM)
 		return;
 
 	/* Avoid upload, if the texture won't be used this time.
@@ -1597,7 +1604,7 @@ gl_renderer_flush_damage(struct weston_surface *surface)
 			break;
 		}
 	}
-	if (!texture_used)
+	if (!texture_used && !force)
 		return;
 
 	if (!pixman_region32_not_empty(&gs->texture_damage) &&
@@ -1682,6 +1689,12 @@ done:
 }
 
 static void
+gl_renderer_flush_damage(struct weston_surface *surface)
+{
+	gl_renderer_flush_damage_internal(surface, false);
+}
+
+static void
 ensure_textures(struct gl_surface_state *gs, int num_textures)
 {
 	int i;
@@ -1729,6 +1742,7 @@ gl_renderer_attach_shm(struct weston_surface *es, struct weston_buffer *buffer,
 	buffer->shm_buffer = shm_buffer;
 	buffer->width = wl_shm_buffer_get_width(shm_buffer);
 	buffer->height = wl_shm_buffer_get_height(shm_buffer);
+	gs->content_width = buffer->width;
 
 	num_planes = 1;
 	gs->offset[0] = 0;
@@ -1937,6 +1951,7 @@ gl_renderer_attach_egl(struct weston_surface *es, struct weston_buffer *buffer,
 	}
 
 	gs->pitch = buffer->width;
+	gs->content_width = buffer->width;
 	gs->height = buffer->height;
 	gs->buffer_type = BUFFER_TYPE_EGL;
 	gs->y_inverted = buffer->y_inverted;
@@ -2346,6 +2361,8 @@ import_dmabuf(struct gl_renderer *gr,
 	struct dmabuf_image *image;
 
 	image = dmabuf_image_create();
+	if (!image)
+		return NULL;
 	image->dmabuf = dmabuf;
 
 	egl_image = import_simple_dmabuf(gr, &dmabuf->attributes);
@@ -2360,6 +2377,10 @@ import_dmabuf(struct gl_renderer *gr,
 			image->shader = &gr->texture_shader_rgba;
 			break;
 		default:
+			if (!gr->has_egl_image_external) {
+				dmabuf_image_destroy(image);
+				return NULL;
+			}
 			image->shader = &gr->texture_shader_egl_external;
 		}
 	} else {
@@ -2501,7 +2522,16 @@ gl_renderer_import_dmabuf(struct weston_compositor *ec,
 
 	assert(gr->has_dmabuf_import);
 
+	if (dmabuf->attributes.n_planes <= 0 || dmabuf->attributes.n_planes > MAX_DMABUF_PLANES ||
+	    dmabuf->attributes.width <= 0 || dmabuf->attributes.height <= 0 ||
+	    (dmabuf->attributes.n_planes == 4 &&
+	     (!gr->has_dmabuf_import_modifiers || dmabuf->attributes.modifier[0] == DRM_FORMAT_MOD_INVALID)))
+		return false;
+
 	for (i = 0; i < dmabuf->attributes.n_planes; i++) {
+		if (dmabuf->attributes.fd[i] < 0 || !dmabuf->attributes.stride[i] ||
+		    dmabuf->attributes.stride[i] > INT32_MAX || dmabuf->attributes.offset[i] > INT32_MAX)
+			return false;
 		/* return if EGL doesn't support import modifiers */
 		if (dmabuf->attributes.modifier[i] != DRM_FORMAT_MOD_INVALID)
 			if (!gr->has_dmabuf_import_modifiers)
@@ -2598,6 +2628,7 @@ gl_renderer_attach_dmabuf(struct weston_surface *surface,
 	gs->num_images = 0;
 
 	gs->pitch = buffer->width;
+	gs->content_width = buffer->width;
 	gs->height = buffer->height;
 	gs->buffer_type = BUFFER_TYPE_EGL;
 	gs->y_inverted = buffer->y_inverted;
@@ -2717,6 +2748,7 @@ gl_renderer_surface_set_color(struct weston_surface *surface,
 	gs->color[3] = alpha;
 	gs->buffer_type = BUFFER_TYPE_SOLID;
 	gs->pitch = 1;
+	gs->content_width = 1;
 	gs->height = 1;
 
 	gs->shader = &gr->solid_shader;
@@ -2732,7 +2764,7 @@ gl_renderer_surface_get_content_size(struct weston_surface *surface,
 		*width = 0;
 		*height = 0;
 	} else {
-		*width = gs->pitch;
+		*width = gs->content_width;
 		*height = gs->height;
 	}
 }
@@ -2764,53 +2796,49 @@ gl_renderer_surface_copy_content(struct weston_surface *surface,
 				 int width, int height,
 				 bool y_flip, bool is_argb)
 {
-	/* Scaling is not implemented by the GL readback path. */
-	if (target_width != width || target_height != height)
-		return -1;
-
-	static const GLfloat verts[4 * 2] = {
-		0.0f, 0.0f,
-		1.0f, 0.0f,
-		1.0f, 1.0f,
-		0.0f, 1.0f
+	static const GLfloat verts[] = { 0, 0, 1, 0, 1, 1, 0, 1 };
+	static const GLfloat proj[] = {
+		2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, -1, -1, 0, 1
 	};
-	static const GLfloat projmat_normal[16] = { /* transpose */
-		 2.0f,  0.0f, 0.0f, 0.0f,
-		 0.0f,  2.0f, 0.0f, 0.0f,
-		 0.0f,  0.0f, 1.0f, 0.0f,
-		-1.0f, -1.0f, 0.0f, 1.0f
-	};
-	static const GLfloat projmat_yinvert[16] = { /* transpose */
-		 2.0f,  0.0f, 0.0f, 0.0f,
-		 0.0f, -2.0f, 0.0f, 0.0f,
-		 0.0f,  0.0f, 1.0f, 0.0f,
-		-1.0f,  1.0f, 0.0f, 1.0f
-	};
-	const pixman_format_code_t format = is_argb ? PIXMAN_a8r8g8b8 : PIXMAN_a8b8g8r8;
-	const size_t bytespp = 4; /* PIXMAN_a8b8g8r8 */
-	const GLenum gl_format = is_argb ? GL_BGRA_EXT : GL_RGBA; /* PIXMAN_a8b8g8r8 little-endian */
 	struct gl_renderer *gr = get_renderer(surface->compositor);
 	struct gl_surface_state *gs = get_surface_state(surface);
-	int cw, ch;
-	GLuint fbo;
-	GLuint tex;
-	GLenum status;
-	const GLfloat *proj;
-	int i;
+	const pixman_format_code_t format = is_argb ? PIXMAN_a8r8g8b8 : PIXMAN_a8b8g8r8;
+	const bool swap_rb = is_argb && surface->compositor->read_format != PIXMAN_a8r8g8b8;
+	const GLenum gl_format = is_argb && !swap_rb ? GL_BGRA_EXT : GL_RGBA;
+	GLfloat texcoords[8];
+	GLint max_texture_size = 0;
+	GLuint fbo = 0, tex = 0;
+	int ret = -1;
 
-	gl_renderer_surface_get_content_size(surface, &cw, &ch);
+	if (!stride && target_width > 0 && (size_t)target_width <= SIZE_MAX / 4)
+		stride = (size_t)target_width * 4;
+	if (!gl_readback_valid(target, size, stride, target_width, target_height) ||
+	    !gl_readback_texcoords(gs->pitch, gs->height, gs->content_width,
+				   src_x, src_y, width, height,
+				   !(gs->y_inverted ^ y_flip), texcoords))
+		return -1;
+
+	/* RAIL has no EGL output; the dummy surface is sufficient for
+	 * texture rendering and synchronous readback into transport memory. */
+	if (eglGetCurrentContext() != gr->egl_context &&
+	    !eglMakeCurrent(gr->egl_display, gr->dummy_surface,
+			    gr->dummy_surface, gr->egl_context))
+		return -1;
 
 	switch (gs->buffer_type) {
 	case BUFFER_TYPE_NULL:
 		return -1;
-	case BUFFER_TYPE_SOLID:
-		*(uint32_t *)target = pack_color(format, gs->color);
+	case BUFFER_TYPE_SOLID: {
+		uint32_t pixel = pack_color(format, gs->color);
+		for (int y = 0; y < target_height; y++)
+			for (int x = 0; x < target_width; x++)
+				memcpy((char *)target + y * stride + (size_t)x * 4, &pixel, 4);
 		return 0;
+	}
 	case BUFFER_TYPE_SHM:
-		gl_renderer_flush_damage(surface);
+		gl_renderer_flush_damage_internal(surface, true);
 		/* fall through */
 	case BUFFER_TYPE_EGL:
-		/* Direct-display buffers have no sampleable EGL image. */
 		if (gs->direct_display || !gs->shader || gs->num_textures <= 0 ||
 		    (gs->buffer_type == BUFFER_TYPE_EGL && gs->num_images <= 0))
 			return -1;
@@ -2819,83 +2847,77 @@ gl_renderer_surface_copy_content(struct weston_surface *surface,
 		break;
 	}
 
+	glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_size);
+	if (target_width > max_texture_size || target_height > max_texture_size)
+		return -1;
+
+	/* Render only the requested crop at destination size. This also
+	 * handles fractional-DPI and cursor scaling without allocating a
+	 * full-window temporary texture for every dirty rectangle. */
+	glActiveTexture(GL_TEXTURE0);
 	glGenTextures(1, &tex);
+	if (!tex)
+		goto out;
 	glBindTexture(GL_TEXTURE_2D, tex);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, cw, ch,
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, target_width, target_height,
 		     0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
 	glBindTexture(GL_TEXTURE_2D, 0);
 
 	glGenFramebuffers(1, &fbo);
+	if (!fbo || glGetError() != GL_NO_ERROR)
+		goto out;
 	glBindFramebuffer(GL_FRAMEBUFFER, fbo);
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
 			       GL_TEXTURE_2D, tex, 0);
+	if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+		goto out;
 
-	status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-	if (status != GL_FRAMEBUFFER_COMPLETE) {
-		weston_log("%s: fbo error: %#x\n", __func__, status);
-		glDeleteFramebuffers(1, &fbo);
-		glDeleteTextures(1, &tex);
-		return -1;
-	}
-
-	glViewport(0, 0, cw, ch);
+	glViewport(0, 0, target_width, target_height);
 	glDisable(GL_BLEND);
+	glDisable(GL_SCISSOR_TEST);
 	use_shader(gr, gs->shader);
-	if (gs->y_inverted ^ y_flip)
-		proj = projmat_normal;
-	else
-		proj = projmat_yinvert;
-
 	glUniformMatrix4fv(gs->shader->proj_uniform, 1, GL_FALSE, proj);
 	glUniform1f(gs->shader->alpha_uniform, 1.0f);
 
-	for (i = 0; i < gs->num_textures; i++) {
+	for (int i = 0; i < gs->num_textures; i++) {
 		glUniform1i(gs->shader->tex_uniforms[i], i);
-
 		glActiveTexture(GL_TEXTURE0 + i);
 		glBindTexture(gs->target, gs->textures[i]);
 		glTexParameteri(gs->target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 		glTexParameteri(gs->target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 	}
-
-	/* position: */
 	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, verts);
 	glEnableVertexAttribArray(0);
-
-	/* texcoord: */
-	glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, verts);
+	glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, texcoords);
 	glEnableVertexAttribArray(1);
-
 	glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
-
 	glDisableVertexAttribArray(1);
 	glDisableVertexAttribArray(0);
 
-	glPixelStorei(GL_PACK_ALIGNMENT, bytespp);
-	if (stride) {
-		/* GL_PACK_ROW_LENGTH can be used when supported,
-		   but it's not supported with EGL2, thus copy row by row. */
-		char *dst = (char *)target;
-		for (int i = 0; i < height; i++, dst += stride) {
-			glReadPixels(src_x, src_y+i, width, 1, gl_format,
-				     GL_UNSIGNED_BYTE, dst);
-		}
-	} else {
-		glReadPixels(src_x, src_y, width, height, gl_format,
+	/* glReadPixels completes sampling before we return to the RDP
+	 * sender. Only then may its CPU buffer be presented to Windows. */
+	glPixelStorei(GL_PACK_ALIGNMENT, 4);
+	if (stride == (size_t)target_width * 4)
+		glReadPixels(0, 0, target_width, target_height, gl_format,
 			     GL_UNSIGNED_BYTE, target);
-	}
+	else
+		for (int y = 0; y < target_height; y++)
+			glReadPixels(0, y, target_width, 1, gl_format,
+				     GL_UNSIGNED_BYTE, (char *)target + y * stride);
 
-	GLenum readback_error = glGetError();
-
+	if (glGetError() != GL_NO_ERROR)
+		goto out;
+	if (swap_rb)
+		gl_readback_swap_rb(target, stride, target_width, target_height);
+	ret = 0;
+out:
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	glDeleteFramebuffers(1, &fbo);
 	glDeleteTextures(1, &tex);
-
-	if (readback_error != GL_NO_ERROR) {
-		weston_log("%s: GPU readback failed: %#x\n", __func__, readback_error);
-		return -1;
-	}
-
-	return 0;
+	glActiveTexture(GL_TEXTURE0);
+	if (ret < 0)
+		weston_log("GL surface readback failed\n");
+	return ret;
 }
 
 static void
@@ -3624,10 +3646,6 @@ gl_renderer_display_create(struct weston_compositor *ec,
 			goto fail_with_error;
 	}
 
-	wl_display_add_shm_format(ec->wl_display, WL_SHM_FORMAT_RGB565);
-	wl_display_add_shm_format(ec->wl_display, WL_SHM_FORMAT_YUV420);
-	wl_display_add_shm_format(ec->wl_display, WL_SHM_FORMAT_NV12);
-	wl_display_add_shm_format(ec->wl_display, WL_SHM_FORMAT_YUYV);
 
 	wl_signal_init(&gr->destroy_signal);
 
@@ -3637,6 +3655,11 @@ gl_renderer_display_create(struct weston_compositor *ec,
 							    gr->dummy_surface);
 		goto fail_with_error;
 	}
+
+	wl_display_add_shm_format(ec->wl_display, WL_SHM_FORMAT_RGB565);
+	wl_display_add_shm_format(ec->wl_display, WL_SHM_FORMAT_YUV420);
+	wl_display_add_shm_format(ec->wl_display, WL_SHM_FORMAT_NV12);
+	wl_display_add_shm_format(ec->wl_display, WL_SHM_FORMAT_YUYV);
 
 	return 0;
 

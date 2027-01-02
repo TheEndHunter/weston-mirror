@@ -31,6 +31,8 @@
 #include <string.h>
 #include <errno.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <linux/input.h>
@@ -45,6 +47,7 @@
 
 #include "rdp.h"
 #include "rdp-buffer-geometry.h"
+#include "rdp-gpu-fence.h"
 
 #include "libweston-internal.h"
 #include "shared/xalloc.h"
@@ -60,6 +63,77 @@ extern PWtsApiFunctionTable FreeRDP_InitWtsApi(void);
 static void rdp_rail_destroy_window(struct wl_listener *listener, void *data);
 static void rdp_rail_schedule_update_window(struct wl_listener *listener, void *data);
 static void rdp_rail_dump_window_label(struct weston_surface *surface, char *label, uint32_t label_size);
+
+/* Explicit fences are per surface, not per RDP peer. Waiting on one
+ * client must not stall unrelated windows or the compositor event loop. */
+static void
+rdp_rail_cancel_gpu_wait(struct weston_surface_rail_state *state)
+{
+	if (!state->gpu_fence_source)
+		return;
+	wl_event_source_remove(state->gpu_fence_source);
+	state->gpu_fence_source = NULL;
+	close(state->gpu_fence_fd);
+	state->gpu_fence_fd = -1;
+}
+
+static void
+rdp_rail_gpu_commit(struct wl_listener *listener, void *data)
+{
+	struct weston_surface_rail_state *state =
+		wl_container_of(listener, state, gpu_commit_listener);
+	/* A commit can replace the acquire fence. Never retain a watch
+	 * for a superseded buffer, even if the original fd number is reused. */
+	rdp_rail_cancel_gpu_wait(state);
+}
+
+static int
+rdp_rail_gpu_fence_ready(int fd, uint32_t mask, void *data)
+{
+	struct weston_surface *surface = data;
+	struct weston_surface_rail_state *state = surface->backend_state;
+
+	rdp_rail_cancel_gpu_wait(state);
+	/* Retained window damage is replayed; the read path checks the
+	 * current fence again, including error/hangup events. */
+	weston_surface_damage(surface);
+	return 0;
+}
+
+static bool
+rdp_rail_gpu_acquire_ready(struct weston_surface *surface)
+{
+	struct rdp_backend *b = to_rdp_backend(surface->compositor);
+	struct weston_surface_rail_state *state = surface->backend_state;
+	int status;
+
+	if (!b->gpu_import)
+		return true;
+
+	status = rdp_gpu_fence_status(surface->acquire_fence_fd);
+	if (status != RDP_GPU_FENCE_PENDING) {
+		rdp_rail_cancel_gpu_wait(state);
+		if (status == RDP_GPU_FENCE_ERROR)
+			rdp_debug_error(b, "GPU acquire fence failed for window %u\n", state->window_id);
+		return status == RDP_GPU_FENCE_READY;
+	}
+
+	if (!state->gpu_fence_source) {
+		int fd = fcntl(surface->acquire_fence_fd, F_DUPFD_CLOEXEC, 0);
+		if (fd < 0)
+			return false;
+		state->gpu_fence_source = wl_event_loop_add_fd(
+			wl_display_get_event_loop(surface->compositor->wl_display),
+			fd, WL_EVENT_READABLE, rdp_rail_gpu_fence_ready, surface);
+		if (!state->gpu_fence_source) {
+			close(fd);
+			return false;
+		}
+		state->gpu_fence_fd = fd;
+	}
+
+	return false;
+}
 
 struct lang_GUID {
 	uint32_t Data1;
@@ -1530,8 +1604,9 @@ rdp_rail_update_cursor(struct weston_surface *surface)
 		rdp_debug_verbose(b, "CursorUpdate: dirty\n");
 	}
 
-	rail_state->clientPos = newClientPos;
-	pixman_region32_clear(&rail_state->damage);
+	if (!isCursorHidden && (isCursorResized || isCursorDamanged) &&
+	    !rdp_rail_gpu_acquire_ready(surface))
+		return 0;
 
 	if (isCursorHidden) {
 		/* hide pointer */
@@ -1545,8 +1620,13 @@ rdp_rail_update_cursor(struct weston_surface *surface)
 	} else if (isCursorResized || isCursorDamanged) {
 		POINTER_LARGE_UPDATE pointerUpdate = {};
 		int cursorBpp = 4; /* Bytes Per Pixel. */
-		int pointerBitsSize = newClientPos.width * cursorBpp*newClientPos.height;
-		BYTE *pointerBits = xmalloc(pointerBitsSize);
+		if (newClientPos.width > INT_MAX / cursorBpp ||
+		    newClientPos.height > INT_MAX / (newClientPos.width * cursorBpp))
+			return -1;
+		int pointerBitsSize = newClientPos.width * cursorBpp * newClientPos.height;
+		BYTE *pointerBits = malloc(pointerBitsSize);
+		if (!pointerBits)
+			return -1;
 
 		/* client expects y-flip image for cursor */
 		if (weston_surface_copy_content(surface,
@@ -1583,6 +1663,8 @@ rdp_rail_update_cursor(struct weston_surface *surface)
 		free(pointerBits);
 	}
 
+	rail_state->clientPos = newClientPos;
+	pixman_region32_clear(&rail_state->damage);
 	return 0;
 }
 
@@ -1692,6 +1774,10 @@ rdp_rail_create_window(struct wl_listener *listener, void *data)
 	assert(!rail_state->destroy_listener.notify);
 	rail_state->destroy_listener.notify = rdp_rail_destroy_window;
 	wl_signal_add(&surface->destroy_signal, &rail_state->destroy_listener);
+	if (b->gpu_import) {
+		rail_state->gpu_commit_listener.notify = rdp_rail_gpu_commit;
+		wl_signal_add(&surface->commit_signal, &rail_state->gpu_commit_listener);
+	}
 
 	if (surface->role_name != NULL) {
 		if (strcmp(surface->role_name, "wl_subsurface") == 0) {
@@ -2066,6 +2152,9 @@ rdp_rail_destroy_window(struct wl_listener *listener, void *data)
 	}
 
 Exit:
+	rdp_rail_cancel_gpu_wait(rail_state);
+	if (rail_state->gpu_commit_listener.notify)
+		wl_list_remove(&rail_state->gpu_commit_listener.link);
 	free(rail_state->associated_app_id);
 	free(rail_state);
 	surface->backend_state = NULL;
@@ -2683,6 +2772,11 @@ rdp_rail_update_window(struct weston_surface *surface,
 		return RDP_WINDOW_UPDATE_OK;
 #endif
 
+	/* Gate the whole pixel/resource transaction, not metadata. Deferring
+	 * after resource creation could lose the map/delete transaction. */
+	if (!rdp_rail_gpu_acquire_ready(surface))
+		return RDP_WINDOW_UPDATE_OK;
+
 	/* update window buffer contents */
 	{
 #ifdef HAVE_FREERDP_GFXREDIR_H
@@ -2989,6 +3083,8 @@ rdp_rail_update_window(struct weston_surface *surface,
 							content_buffer_height);
 					if (packed)
 						free(target);
+					pixman_region32_union_rect(&rail_state->damage, &rail_state->damage,
+							   0, 0, surface->width, surface->height);
 					return RDP_WINDOW_UPDATE_LOCAL_ERROR;
 				}
 				if (packed) {
@@ -3088,7 +3184,9 @@ rdp_rail_update_window(struct weston_surface *surface,
 							content_buffer_height);
 					free(data);
 					free(alpha);
-					return -1;
+					/* A new surface has not been mapped yet. Do not lose its
+					 * local transaction state on a failed readback. */
+					return new_surface_id ? RDP_WINDOW_UPDATE_TRANSPORT_ERROR : RDP_WINDOW_UPDATE_LOCAL_ERROR;
 				}
 
 				/* generate alpha only bitmap */
