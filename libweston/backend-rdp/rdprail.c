@@ -27,7 +27,6 @@
 
 #include <assert.h>
 #include <stdint.h>
-#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
@@ -3317,7 +3316,6 @@ rdp_rail_check_presentations(RdpPeerContext *context)
 	rdp_id_manager_for_each(&context->windowId, rdp_rail_check_pending_window, &check);
 	return check.pending;
 #else
-	(void)context;
 	return 0;
 #endif
 }
@@ -3895,12 +3893,13 @@ rdp_rail_peer_activate(freerdp_peer* client)
 	/* Server must not ask client to resize */
 	(void)freerdp_settings_set_bool(settings, FreeRDP_DesktopResize, FALSE);
 
-	/* HiDef requires graphics pipeline to be supported */
-	if (freerdp_settings_get_bool(settings, FreeRDP_SupportGraphicsPipeline) == FALSE) {
-		if (freerdp_settings_get_bool(settings, FreeRDP_HiDefRemoteApp)) {
-			rdp_debug_error(b, "HiDef remoting is going to be disabled because client doesn't support graphics pipeline\n");
-			(void)freerdp_settings_set_bool(settings, FreeRDP_HiDefRemoteApp, FALSE);
-		}
+	/* Cookie-cutter RAIL is not implemented here. Do not advertise HiDef
+	 * in the handshake after silently downgrading the negotiated mode. */
+	if (!freerdp_settings_get_bool(settings, FreeRDP_SupportGraphicsPipeline) ||
+	    !(freerdp_settings_get_uint32(settings, FreeRDP_RemoteApplicationSupportLevel) &
+	      RAIL_LEVEL_SUPPORTED)) {
+		rdp_debug_error(b, "RAIL requires negotiated graphics pipeline and RAIL support\n");
+		goto error_exit;
 	}
 
 	/* Start RAIL server */
@@ -3957,7 +3956,7 @@ rdp_rail_peer_activate(freerdp_peer* client)
 	/* wait handshake reponse from client */
 	waitRetry = 0;
 	while (!peer_ctx->handshakeCompleted) {
-		if (++waitRetry > 10000) /* timeout after 100 sec. */
+		if (++waitRetry > 1000) /* timeout after 10 sec. */
 			goto error_exit;
 		usleep(10000); /* wait 0.01 sec. */
 		if (!client->CheckFileDescriptor(client) ||
@@ -4061,11 +4060,14 @@ rdp_rail_peer_activate(freerdp_peer* client)
 		|| (gfxredir_server_opened && !peer_ctx->activationGraphicsRedirectionCompleted)
 #endif /* HAVE_FREERDP_GFXREDIR_H */
 		) {
-		if (++waitRetry > 10000) /* timeout after 100 sec. */
+		if (++waitRetry > 1000) /* timeout after 10 sec. */
 			goto error_exit;
 		usleep(10000); /* wait 0.01 sec. */
-		client->CheckFileDescriptor(client);
-		WTSVirtualChannelManagerCheckFileDescriptor(peer_ctx->vcm);
+		if (!client->CheckFileDescriptor(client) ||
+		    !WTSVirtualChannelManagerCheckFileDescriptor(peer_ctx->vcm)) {
+			rdp_debug_error(b, "RAIL graphics activation connection failed.\n");
+			goto error_exit;
+		}
 	}
 
 	/* subscribe idle/wake signal from compositor */
@@ -4143,9 +4145,12 @@ static void
 rdp_rail_notify_window_zorder_change(struct weston_compositor *compositor)
 {
 	struct rdp_backend *b = to_rdp_backend(compositor);
-	RdpPeerContext *peer_ctx = (RdpPeerContext *)b->rdp_peer->context;
+	RdpPeerContext *peer_ctx;
 
 	assert_compositor_thread(b);
+	if (!b->rdp_peer)
+		return;
+	peer_ctx = (RdpPeerContext *)b->rdp_peer->context;
 
 	/* z order will be sent to client at next repaint */
 	peer_ctx->is_window_zorder_dirty = true;
